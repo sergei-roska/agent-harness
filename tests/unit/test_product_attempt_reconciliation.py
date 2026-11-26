@@ -51,8 +51,9 @@ def test_process_bound_unknown_attempt_reconciles_through_fake_systemd_and_real_
         execution_basis="CODEX_PROCESS_BOUND_V1",
         provider_recovery_capsule_digest="a" * 64,
         identity=SimpleNamespace(runtime_id="runtime.one", generation=7),
-        process=object(),
+        process=SimpleNamespace(boot_id="same-boot"),
     )
+    monkeypatch.setattr(reconciliation, "read_current_boot_id", lambda: "same-boot", raising=False)
     control_head = SimpleNamespace(owner=owner, recovery_only=False, runtime_id="runtime.one")
     process_use_id = "codex.process-use." + "b" * 32
 
@@ -60,13 +61,20 @@ def test_process_bound_unknown_attempt_reconciles_through_fake_systemd_and_real_
         invocation_key: Any
         process_use_id: str
         unit_name: str
+        profile_id: str
 
     intent = FakeIntent()
+    intent.profile_id = "profile.alpha"
     intent.invocation_key = invocation.key
     intent.process_use_id = process_use_id
     intent.unit_name = "harness-profile-alpha-attempt.scope"
     record = SimpleNamespace(
-        intent=SimpleNamespace(intent_payload=b"fixture intent"),
+        intent=SimpleNamespace(
+            runtime_id="runtime.one",
+            owner_generation=7,
+            capsule_digest="a" * 64,
+            intent_payload=b"fixture intent",
+        ),
         events=(SimpleNamespace(event_kind="PROVEN_EMPTY", sequence=1, event_digest="c" * 64),),
     )
 
@@ -76,6 +84,9 @@ def test_process_bound_unknown_attempt_reconciles_through_fake_systemd_and_real_
 
         def get_process_use(self, requested_id: str) -> object | None:
             return record if requested_id == process_use_id else None
+
+        def list_process_uses(self, _runtime: str, generation: int, **_kwargs: Any) -> object:
+            return SimpleNamespace(records=(record,) if generation == 7 else (), next_cursor=None)
 
     class FakeProfileLock:
         def revalidate(self) -> None:
@@ -473,3 +484,154 @@ def test_process_bound_reconciliation_constructs_runner_with_generation_lease(
 
     assert result == projection
     assert observed == [("USER", "operator.local", "reviewed choice")]
+
+
+def _older_generation_proof(
+    monkeypatch: pytest.MonkeyPatch, *, recorded_boot: str, current_boot: str | None
+) -> tuple[Any, Any, list[int]]:
+    """A STOPPED owner at generation 7 whose Attempt process use lives in generation 3."""
+    from contextlib import asynccontextmanager
+
+    from agent_harness.core.product_runner_types import (
+        ProcessBoundaryContext,
+        ProcessBoundaryRequest,
+    )
+    from agent_harness.runtime.local import LocalProcessObservationError
+    from agent_harness.state.invocations import ProviderInvocationKey
+
+    key = ProviderInvocationKey(
+        scope=RunScope(project_id="project.one", task_id="task.one", run_id="run.one"),
+        attempt_id="attempt.one",
+        request_id="request.one",
+    )
+
+    class FakeCapsule:
+        profiles = (SimpleNamespace(profile_id="profile.one"),)
+
+    class FakeIntent:
+        invocation_key = key
+        process_use_id = "codex.process-use." + "d" * 32
+        unit_name = "harness-profile-one.scope"
+        profile_id = "profile.one"
+
+    record = SimpleNamespace(
+        intent=SimpleNamespace(
+            runtime_id="runtime.one",
+            owner_generation=3,
+            capsule_digest="a" * 64,
+            intent_payload=b"fixture intent",
+        ),
+        events=(SimpleNamespace(event_kind="PROVEN_EMPTY", sequence=2, event_digest="c" * 64),),
+    )
+    recovery_generations: list[int] = []
+
+    class FakeLock:
+        def revalidate(self) -> None:
+            return None
+
+    @asynccontextmanager
+    async def fake_recovery(_runtime: str, generation: int, *_args: Any, **kwargs: Any) -> Any:
+        recovery_generations.append(generation)
+        async with kwargs["recovery_fence"]:
+            await kwargs["_locked_result_consumer"](
+                SimpleNamespace(recovered_process_use_ids=(), already_proven_empty_ids=("x",)),
+                FakeLock(),
+            )
+            yield SimpleNamespace(journal_records=(record,), profile_lock=FakeLock())
+
+    def boot() -> str:
+        if current_boot is None:
+            raise LocalProcessObservationError("unavailable")
+        return current_boot
+
+    owner = SimpleNamespace(
+        state="STOPPED",
+        execution_basis="CODEX_PROCESS_BOUND_V1",
+        provider_recovery_capsule_digest="a" * 64,
+        identity=SimpleNamespace(runtime_id="runtime.one", generation=7),
+        process=SimpleNamespace(boot_id="b" * 8 + "-0000-4000-8000-" + "0" * 12),
+    )
+    resources = SimpleNamespace(
+        invocations=SimpleNamespace(
+            list_process_uses=lambda _rt, generation, **_kw: SimpleNamespace(
+                records=(record,) if generation == 3 else (), next_cursor=None
+            ),
+            get_process_use=lambda _id: record,
+        ),
+        control=SimpleNamespace(
+            get_owner_revision=lambda generation, _revision: SimpleNamespace(
+                identity=SimpleNamespace(runtime_id="runtime.one", generation=generation),
+                process=SimpleNamespace(boot_id=recorded_boot),
+            )
+        ),
+    )
+    monkeypatch.setattr(reconciliation, "RecoveryCapsuleV2", FakeCapsule)
+    monkeypatch.setattr(reconciliation, "capsule_sha256", lambda _capsule: "a" * 64)
+    monkeypatch.setattr(reconciliation, "TaskAttemptProcessUseIntentV2", FakeIntent)
+    monkeypatch.setattr(reconciliation, "decode_process_use_intent_v2", lambda *_args: FakeIntent())
+    monkeypatch.setattr(
+        reconciliation, "load_recovery_capsule", lambda *_args, **_kwargs: FakeCapsule()
+    )
+    monkeypatch.setattr(reconciliation, "recover_profile_process_use_session", fake_recovery)
+    monkeypatch.setattr(reconciliation, "read_current_boot_id", boot, raising=False)
+    monkeypatch.setattr(
+        reconciliation, "validate_process_use_record", lambda *_args: None, raising=False
+    )
+    boundary = reconciliation._ProcessBoundProof(
+        resources, object(), owner, FakeCapsule(), "project.one"
+    )
+    monkeypatch.setattr(boundary, "_validate_authority", lambda: None)
+    request = ProcessBoundaryRequest(
+        context=ProcessBoundaryContext("runtime.one", 7, "a" * 64),
+        provider_id="provider.codex",
+        profile_id="profile.one",
+        invocation_key=key,
+    )
+    return boundary, request, recovery_generations
+
+
+def test_reconcile_proof_selects_the_older_generation_that_holds_the_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    boot = "e" * 8 + "-0000-4000-8000-" + "0" * 12
+    boundary, request, recovery_generations = _older_generation_proof(
+        monkeypatch, recorded_boot=boot, current_boot=boot
+    )
+
+    proof = asyncio.run(boundary.resolve(request))
+
+    assert recovery_generations == [3]
+    assert proof.empty is True
+    assert proof.detail.startswith("PROVEN_EMPTY:")
+    asyncio.run(boundary.close_candidates())
+
+
+def test_reconcile_proof_after_a_boot_change_skips_reobservation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old_boot = "e" * 8 + "-0000-4000-8000-" + "0" * 12
+    new_boot = "f" * 8 + "-0000-4000-8000-" + "0" * 12
+    boundary, request, recovery_generations = _older_generation_proof(
+        monkeypatch, recorded_boot=old_boot, current_boot=new_boot
+    )
+
+    proof = asyncio.run(boundary.resolve(request))
+
+    assert recovery_generations == []
+    assert proof.empty is True
+    assert proof.detail == f"BOOT_CHANGED:{old_boot}:{new_boot}"
+    assert asyncio.run(boundary.consume(request, proof)) is True
+
+
+def test_reconcile_proof_with_unknown_current_boot_keeps_fresh_observation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old_boot = "e" * 8 + "-0000-4000-8000-" + "0" * 12
+    boundary, request, recovery_generations = _older_generation_proof(
+        monkeypatch, recorded_boot=old_boot, current_boot=None
+    )
+
+    asyncio.run(boundary.resolve(request))
+
+    assert recovery_generations == [3]
+    asyncio.run(boundary.close_candidates())

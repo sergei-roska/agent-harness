@@ -3554,7 +3554,7 @@ class ProductRunner(ReviewerWorkflowMixin):
         try:
             proof = await self._boundary(profile_id)
         except Exception as error:  # fail closed
-            logger.warning("process boundary check failed (%s)", type(error).__name__)
+            logger.warning("process boundary check failed (%s)", _exception_chain(error))
             return None
         return proof if isinstance(proof, BoundaryProof) else None
 
@@ -3572,7 +3572,7 @@ class ProductRunner(ReviewerWorkflowMixin):
         try:
             proof = await self._boundary_v2(typed_request)
         except Exception as error:  # fail closed; a typed port never falls back to the legacy one
-            logger.warning("typed process boundary check failed (%s)", type(error).__name__)
+            logger.warning("typed process boundary check failed (%s)", _exception_chain(error))
             return None
         return proof if self._valid_process_boundary_proof_v2(proof, typed_request) else None
 
@@ -4278,6 +4278,18 @@ class _ProductTaskLockState:
 _PRODUCT_TASK_LOCK_CAPABILITIES: WeakKeyDictionary[
     _ProductTaskLockCapability, _ProductTaskLockState
 ] = WeakKeyDictionary()
+
+
+def _exception_chain(error: BaseException) -> str:
+    """Bounded `Type: message <- Type: message` text for a fail-closed boundary log."""
+    parts: list[str] = []
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen and len(parts) < 4:
+        seen.add(id(current))
+        parts.append(f"{type(current).__name__}: {str(current)[:200]}")
+        current = current.__cause__ or current.__context__
+    return " <- ".join(parts)[:600]
 
 
 def _product_task_lock_state(capability: _ProductTaskLockCapability) -> _ProductTaskLockState:
