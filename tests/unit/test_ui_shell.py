@@ -459,7 +459,13 @@ def test_product_review_report_rejects_late_responses_and_invalidates_on_navigat
     assert request.count("if (!productReviewReportContextIsCurrent(capture, request)) return;") >= 2
     assert "invalidateProductReviewReport();" in navigate
     assert "invalidateProductReviewReport();" in detail_refresh
-    assert "invalidateProductReviewReport();" in project_switch
+    assert "selectProductProject(selected);" in project_switch
+    context_reset = script[
+        script.index("function selectProductProject(") : script.index("function updateSelector()")
+    ]
+    assert "invalidateProductProjectContext();" in context_reset
+    assert "invalidateProductDetailContext();" in context_reset
+    assert "invalidateProductReviewReport();" in context_reset
     assert "window.addEventListener('hashchange'" in script
     hashchange = script[script.index("window.addEventListener('hashchange'") :]
     assert "invalidateProductReviewReport();" in hashchange

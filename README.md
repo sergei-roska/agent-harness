@@ -18,6 +18,7 @@ Status Board. It opens by default in Product mode and is directly available
 at `/ui/?mode=product#tasks`. Select a Project to see its Tasks
 grouped by recorded state. Search and counts apply to the current page.
 Open a card for exact details or use New Ticket to queue a Task request.
+Board and Task links keep their Project when bookmarked or revisited.
 Task detail shows the current state and gives direct access to the overview,
 recorded execution, results and review, and Task requests. Recorded execution
 shows the Steps and Attempts already retained for the current Run.

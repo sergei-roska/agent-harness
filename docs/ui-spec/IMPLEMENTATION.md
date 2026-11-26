@@ -64,7 +64,13 @@ and model values.
 
 ## Implemented Task detail
 
-Task details retain their existing URL. The header reports the Task state,
+New Board and Task detail links carry the Project in the fragment, including
+when returning to the original Task from a saved request. Browser history
+restores that Project. An unavailable or invalid scope displays an error
+without reading a Task or Board from a different Project. Existing links
+without a Project continue to open in the selected Project.
+
+Task details retain their existing route. The header reports the Task state,
 Project, and Task reference. Section controls lead to the overview, recorded
 execution, results and review, and Task requests. An approval-waiting Task gives the results and
 review control prominence. The page uses the existing goal, criteria, Run,

@@ -28,6 +28,7 @@
     projectId: localStorageValue('harness-ui-project'),
     productProjects: [],
     productProjectId: localStorageValue('harness-ui-product-project'),
+    productTaskScopeError: null,
     productProjectsError: null,
     productTasks: null,
     productTasksError: null,
@@ -446,6 +447,17 @@
     return pages.includes(name) ? name : 'overview';
   }
 
+  function productRouteScope() {
+    const queryIndex = location.hash.indexOf('?');
+    if (queryIndex < 0) return null;
+    const projects = new URLSearchParams(location.hash.slice(queryIndex + 1)).getAll('project');
+    if (!projects.length) return null;
+    if (projects.length !== 1 || !validOpaqueProductId(projects[0])) {
+      return { error: 'This link has an invalid or ambiguous Project scope.' };
+    }
+    return { projectId: projects[0] };
+  }
+
   function routeFromUrl(value) {
     try {
       const hash = new URL(value, location.href).hash || '#overview';
@@ -472,6 +484,9 @@
   }
 
   function navigate(route) {
+    if (state.mode === 'product' && route === 'tasks' && state.productProjectId) {
+      route += '?project=' + encodeURIComponent(state.productProjectId);
+    }
     const shouldFocusPageHeading =
       app.contains(document.activeElement) || sidebar.contains(document.activeElement) ||
       productWorkspaceNav.contains(document.activeElement);
@@ -505,8 +520,15 @@
     runtimeNavigation.hidden = state.mode !== 'product';
     document.getElementById('profilesNav').hidden = state.mode !== 'product';
     if (route === 'task-detail') {
-      try { state.selectedSubmission = decodeURIComponent((location.hash.split('/')[1] || '').split('?')[0]); }
-      catch (error) { state.selectedSubmission = ''; }
+      try {
+        const taskPath = location.hash.split('?')[0].split('/');
+        const taskId = decodeURIComponent(taskPath[1] || '');
+        state.selectedSubmission = state.mode !== 'product' ||
+          (taskPath.length === 2 && validOpaqueProductId(taskId)) ? taskId : '';
+      } catch (error) { state.selectedSubmission = ''; }
+    }
+    if (state.mode === 'product' && ['tasks', 'task-detail'].includes(route)) {
+      applyProductRouteScope(route);
     }
     document.querySelectorAll('[data-route]').forEach(link => {
       if (link.dataset.route === (route === 'task-detail' ? 'tasks' : route)) link.setAttribute('aria-current', 'page');
@@ -535,9 +557,67 @@
       if (route === 'tasks' && state.projectId) loadTasks();
       if (route === 'task-detail' && state.projectId && state.selectedSubmission) loadDetail();
     } else if (state.mode === 'product') {
-      if (route === 'tasks' && state.productProjectId) loadProductTasks();
-      if (route === 'task-detail' && state.productProjectId && state.selectedSubmission) loadProductTaskDetail();
+      if (route === 'tasks' && !state.productTaskScopeError && state.productProjectId) loadProductTasks();
+      if (route === 'task-detail' && !state.productTaskScopeError && state.productProjectId && state.selectedSubmission) loadProductTaskDetail();
     }
+  }
+
+  function applyProductRouteScope(route) {
+    const scope = productRouteScope();
+    state.productTaskScopeError = route === 'task-detail' && !state.selectedSubmission ?
+      'This Task link has an invalid Task ID.' : (scope?.error || null);
+    if (!state.productTaskScopeError && scope &&
+        !state.productProjects.some(item => item.project_id === scope.projectId)) {
+      state.productTaskScopeError = 'The Product Project named by this link is unavailable.';
+    }
+    if (state.productTaskScopeError) {
+      invalidateProductDetailContext();
+      return;
+    }
+    if (scope && state.productProjectId !== scope.projectId) {
+      selectProductProject(scope.projectId);
+    } else if (!scope && route === 'tasks' && state.productProjectId) {
+      history.replaceState(null, '', '#tasks?project=' + encodeURIComponent(state.productProjectId));
+    }
+  }
+
+  function selectProductProject(projectId) {
+    selector.value = projectId;
+    state.productProjectId = projectId;
+    invalidateProductProjectContext();
+    try { if (projectId) localStorage.setItem('harness-ui-product-project', projectId); } catch (error) {}
+  }
+
+  function productTaskRoute(projectId, taskId) {
+    return 'task-detail/' + encodeURIComponent(taskId) + '?project=' + encodeURIComponent(projectId);
+  }
+
+  function navigateToProductTask(projectId, taskId) {
+    navigate(productTaskRoute(projectId, taskId));
+  }
+
+  function invalidateProductProjectContext() {
+    state.productListRequest += 1;
+    state.productListInFlight = null;
+    state.productTasks = null;
+    state.productTasksError = null;
+    state.productTasksStale = false;
+    state.productTasksLoading = false;
+    state.productBoardSearch = '';
+    state.productAuthoringOpen = false;
+    state.productTaskPageStarts = [null];
+    state.productTaskPageIndex = 0;
+    state.productTaskNextCursor = null;
+    state.productPageFocusKey = null;
+    invalidateProductDetailContext();
+  }
+
+  function invalidateProductDetailContext() {
+    state.productDetailRequest += 1;
+    state.productDetailInFlight = null;
+    state.productDetail = null;
+    state.productDetailError = null;
+    invalidateProductReviewReport();
   }
 
   function updateSelector() {
@@ -1278,6 +1358,14 @@
 
   function renderProductTasks() {
     app.replaceChildren();
+    if (state.productTaskScopeError) {
+      app.append(heading('Product workspace', 'Board', 'The Project scope in this link is unavailable.'));
+      app.append(el('article', { className: 'card empty-state' }, [
+        el('h2', { text: 'Project scope unavailable' }),
+        el('p', { className: 'inline-message error', role: 'alert', text: state.productTaskScopeError }),
+      ]));
+      return;
+    }
     const project = selectedProductProject();
     const canAuthor = Boolean(project) && !state.productSubmissionRecord &&
       !state.productSubmissionRecordError && !state.productSubmissionStorageError;
@@ -1639,7 +1727,7 @@
   }
 
   function productCancellationMatchesSelection(record) {
-    return Boolean(record && state.mode === 'product' && activeRoute() === 'task-detail' &&
+    return Boolean(record && state.mode === 'product' && !state.productTaskScopeError && activeRoute() === 'task-detail' &&
       record.project_id === state.productProjectId && record.task_id === state.selectedSubmission);
   }
 
@@ -1647,11 +1735,7 @@
     if (state.mode !== 'product' ||
         !state.productProjects.some(item => item.project_id === projectId) ||
         !validOpaqueProductId(taskId)) return;
-    if (state.productProjectId !== projectId) {
-      selector.value = projectId;
-      selector.dispatchEvent(new Event('change'));
-    }
-    navigate('task-detail/' + encodeURIComponent(taskId));
+    navigateToProductTask(projectId, taskId);
   }
 
   function renderProductCancellationState() {
@@ -1765,7 +1849,7 @@
   }
 
   function productResumeMatchesSelection(record) {
-    return Boolean(record && state.mode === 'product' && activeRoute() === 'task-detail' &&
+    return Boolean(record && state.mode === 'product' && !state.productTaskScopeError && activeRoute() === 'task-detail' &&
       record.project_id === state.productProjectId && record.task_id === state.selectedSubmission);
   }
 
@@ -1773,11 +1857,7 @@
     if (state.mode !== 'product' ||
         !state.productProjects.some(item => item.project_id === projectId) ||
         !validOpaqueProductId(taskId)) return;
-    if (state.productProjectId !== projectId) {
-      selector.value = projectId;
-      selector.dispatchEvent(new Event('change'));
-    }
-    navigate('task-detail/' + encodeURIComponent(taskId));
+    navigateToProductTask(projectId, taskId);
   }
 
   function renderProductResumeState() {
@@ -1934,7 +2014,7 @@
 
   function productTaskRow(task, stale) {
     const attributes = { className: 'product-board-card' };
-    if (!stale) attributes.href = '#task-detail/' + encodeURIComponent(task.task_id);
+    if (!stale) attributes.href = '#' + productTaskRoute(task.project_id, task.task_id);
     const item = keyed(el(stale ? 'article' : 'a', attributes), 'product-open:' + task.task_id);
     const badge = task.task_state === 'PENDING' ? statusBadge(task.task_state) : productStatusBadge(task.task_state);
     item.append(el('strong', { className: 'product-board-ticket-id', text: task.task_id }), badge);
@@ -1953,6 +2033,14 @@
   function renderProductTaskDetail() {
     const project = selectedProductProject();
     const taskId = state.selectedSubmission;
+    if (state.productTaskScopeError) {
+      app.append(heading('Board / Details', 'Task details', 'The Project or Task in this link is unavailable.', keyed(button('Back to Board', () => navigate('tasks')), 'product-back-tasks')));
+      app.append(el('article', { className: 'card empty-state' }, [
+        el('h2', { text: 'Task link unavailable' }),
+        el('p', { className: 'inline-message error', role: 'alert', text: state.productTaskScopeError }),
+      ]));
+      return;
+    }
     app.append(heading('Board / Details', 'Task details', project && taskId ? 'Inspect the Task, its Run, and published results.' : 'Choose a Task from the current Project page.', keyed(button('Back to Board', () => navigate('tasks'), '', !project), 'product-back-tasks')));
     if (!project || !taskId) {
       const cancellationPanel = renderProductCancellationPanel(null);
@@ -2709,7 +2797,7 @@
   }
 
   function productReviewDecisionMatchesSelection(record) {
-    return Boolean(record && state.mode === 'product' && activeRoute() === 'task-detail' &&
+    return Boolean(record && state.mode === 'product' && !state.productTaskScopeError && activeRoute() === 'task-detail' &&
       record.project_id === state.productProjectId && record.task_id === state.selectedSubmission);
   }
 
@@ -2717,11 +2805,7 @@
     if (state.mode !== 'product' ||
         !state.productProjects.some(item => item.project_id === projectId) ||
         !validOpaqueProductId(taskId)) return;
-    if (state.productProjectId !== projectId) {
-      selector.value = projectId;
-      selector.dispatchEvent(new Event('change'));
-    }
-    navigate('task-detail/' + encodeURIComponent(taskId));
+    navigateToProductTask(projectId, taskId);
   }
 
   function renderProductReviewDecisionState() {
@@ -3592,13 +3676,13 @@
   }
 
   function productTasksContextIs(projectId, request) {
-    return state.mode === 'product' && state.productProjectId === projectId &&
+    return state.mode === 'product' && !state.productTaskScopeError && state.productProjectId === projectId &&
       state.productListRequest === request && activeRoute() === 'tasks';
   }
 
   async function loadProductTasks() {
     const project = selectedProductProject();
-    if (state.mode !== 'product' || !project || activeRoute() !== 'tasks') return;
+    if (state.mode !== 'product' || state.productTaskScopeError || !project || activeRoute() !== 'tasks') return;
     const cursor = state.productTaskPageStarts[state.productTaskPageIndex] || null;
     const flightKey = project.project_id + '|' + state.productTaskPageIndex + '|' + (cursor || 'first');
     if (state.productListInFlight === flightKey) return;
@@ -3662,13 +3746,13 @@
   }
 
   function productDetailMatchesSelection() {
-    return Boolean(state.productDetail && state.productDetail.task &&
+    return Boolean(!state.productTaskScopeError && state.productDetail && state.productDetail.task &&
       state.productDetail.task.project_id === state.productProjectId &&
       state.productDetail.task.task_id === state.selectedSubmission);
   }
 
   function productDetailContextIs(projectId, taskId, request) {
-    return state.mode === 'product' && state.productProjectId === projectId &&
+    return state.mode === 'product' && !state.productTaskScopeError && state.productProjectId === projectId &&
       state.selectedSubmission === taskId && state.productDetailRequest === request &&
       activeRoute() === 'task-detail';
   }
@@ -3676,7 +3760,8 @@
   async function loadProductTaskDetail() {
     const project = selectedProductProject();
     const taskId = state.selectedSubmission;
-    if (state.mode !== 'product' || !project || !taskId || activeRoute() !== 'task-detail') return;
+    if (state.mode !== 'product' || state.productTaskScopeError || !project ||
+        !validOpaqueProductId(taskId) || activeRoute() !== 'task-detail') return;
     const flightKey = project.project_id + '|' + taskId;
     if (state.productDetailInFlight === flightKey) return;
     const request = ++state.productDetailRequest;
@@ -4433,27 +4518,9 @@
   document.addEventListener('keydown', event => { if (event.key === 'Escape' && sidebar.classList.contains('open')) closeMenu(true); });
   selector.addEventListener('change', async () => {
     if (state.mode === 'product') {
-      invalidateProductReviewReport();
-      state.productProjectId = state.productProjects.some(item => item.project_id === selector.value) ? selector.value : '';
-      state.productListRequest += 1;
-      state.productDetailRequest += 1;
-      state.productListInFlight = null;
-      state.productDetailInFlight = null;
-      state.productTasks = null;
-      state.productTasksError = null;
-      state.productTasksStale = false;
-      state.productTasksLoading = false;
-      state.productBoardSearch = '';
-      state.productAuthoringOpen = false;
-      state.productTaskPageStarts = [null];
-      state.productTaskPageIndex = 0;
-      state.productTaskNextCursor = null;
-      state.productPageFocusKey = null;
-      state.productDetail = null;
-      state.productDetailError = null;
-      state.selectedSubmission = null;
-      try { if (state.productProjectId) localStorage.setItem('harness-ui-product-project', state.productProjectId); } catch (error) {}
-      if (activeRoute() === 'task-detail') navigate('tasks');
+      const selected = state.productProjects.some(item => item.project_id === selector.value) ? selector.value : '';
+      selectProductProject(selected);
+      if (['task-detail', 'tasks'].includes(activeRoute())) navigate('tasks');
       else renderRoute();
       return;
     }
