@@ -85,6 +85,7 @@ from agent_harness.providers.codex.credential_eligibility import (
 from agent_harness.providers.codex.developer import (
     DeveloperControlSettings,
     selected_developer_policy,
+    selected_reviewer_policy,
 )
 from agent_harness.providers.codex.developer_tools_protocol import (
     DeveloperToolProtocolError,
@@ -126,7 +127,8 @@ from agent_harness.providers.codex.recovery_capsule import (
     capsule_sha256,
     verify_capsule_physical_identities,
 )
-from agent_harness.roles.developer import DEVELOPER_REVISION
+from agent_harness.roles.developer import DEVELOPER_REVISION, DEVELOPER_ROLE_ID
+from agent_harness.roles.reviewer_tester import REVIEWER_TESTER_REVISION, REVIEWER_TESTER_ROLE_ID
 from agent_harness.runtime.product_process_use_pump import (
     ProductProcessUseRequestCancelled,
     ProductProcessUseRequestRejected,
@@ -381,10 +383,12 @@ class _Session:
         request: ProviderExecutionRequest,
         *,
         developer_policy: DeveloperToolPolicy | None = None,
+        read_only: bool = False,
         session_binding_journal: ProviderSessionJournal | None = None,
     ) -> None:
         self.request = request
         self.developer_policy = developer_policy
+        self.read_only = read_only
         self.session_binding_journal = session_binding_journal
         self.developer_tools: DeveloperTools | None = None
         self.developer_bindings: Any = None
@@ -552,16 +556,14 @@ class CodexAppServerAdapter:
             )
         selected_agent = next(item for item in snapshot.agents if item.agent_id == request.agent_id)
         developer_policy: DeveloperToolPolicy | None = None
-        if selected_agent.role_id == "role.developer":
+        read_only = selected_agent.role_id == REVIEWER_TESTER_ROLE_ID
+        if read_only or selected_agent.role_id == DEVELOPER_ROLE_ID:
             control = self._settings.developer_control
-            profile = next(
-                (item for item in snapshot.profiles if item.profile_id == request.profile_id), None
-            )
-            developer_policy = (
-                selected_developer_policy(control, snapshot, selected_agent, profile)
-                if control is not None and profile is not None
-                else None
-            )
+            select_policy = selected_reviewer_policy if read_only else selected_developer_policy
+            if control is not None:
+                developer_policy = select_policy(
+                    control, snapshot, selected_agent, selected_profile
+                )
             if (
                 developer_policy is None
                 or action_journal is None
@@ -610,6 +612,7 @@ class CodexAppServerAdapter:
             dispatch_handoff,
             snapshot=snapshot,
             developer_policy=developer_policy,
+            read_only=read_only,
         )
 
     # ---- orchestration ------------------------------------------------------------------
@@ -626,10 +629,12 @@ class CodexAppServerAdapter:
         *,
         snapshot: ConfigurationSnapshot,
         developer_policy: DeveloperToolPolicy | None,
+        read_only: bool,
     ) -> ProviderAdapterResult:
         session = _Session(
             request,
             developer_policy=developer_policy,
+            read_only=read_only,
             session_binding_journal=session_binding_journal,
         )
         session.owner_port = self._settings.owner_process_use_port
@@ -794,9 +799,14 @@ class CodexAppServerAdapter:
         action_journal: ActionJournal | None,
     ) -> None:
         control = self._settings.developer_control
+        role_id, revision = (
+            (REVIEWER_TESTER_ROLE_ID, REVIEWER_TESTER_REVISION)
+            if session.read_only
+            else (DEVELOPER_ROLE_ID, DEVELOPER_REVISION)
+        )
         if control is None or action_journal is None:
             raise CodexRoleEnforcementUnavailableError(
-                "role.developer", DEVELOPER_REVISION, session.request.profile_id
+                role_id, revision, session.request.profile_id
             )
         bindings = None
         try:
@@ -814,6 +824,7 @@ class CodexAppServerAdapter:
                 session.now,
                 session.stop,
                 command_runner=cast(Any, command_runner),
+                read_only=session.read_only,
             )
             session.developer_bindings = bindings
         except Exception:
@@ -821,7 +832,7 @@ class CodexAppServerAdapter:
                 with contextlib.suppress(Exception):
                     bindings.close()
             raise CodexRoleEnforcementUnavailableError(
-                "role.developer", DEVELOPER_REVISION, session.request.profile_id
+                role_id, revision, session.request.profile_id
             ) from None
 
     @staticmethod
@@ -1368,7 +1379,7 @@ class CodexAppServerAdapter:
         if request.model_selection is not None:
             params["model"] = request.model_selection
         if session.developer_policy is not None:
-            params["dynamicTools"] = developer_tool_definitions()
+            params["dynamicTools"] = developer_tool_definitions(read_only=session.read_only)
         result = _as_dict(await self._call(session, client, "thread/start", params))
         thread = _as_dict(result.get("thread")) if result is not None else None
         thread_id = thread.get("id") if thread is not None else None

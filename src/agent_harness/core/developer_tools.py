@@ -22,6 +22,7 @@ from agent_harness.contracts import (
     ActionRecord,
     ConfigurationSnapshot,
     ProviderExecutionRequest,
+    RoleDefinition,
 )
 from agent_harness.contracts.common import OpaqueId
 from agent_harness.core.command_sandbox import CommandResult, CommandSandboxError, CommandSpec
@@ -34,7 +35,8 @@ from agent_harness.core.workspace_files import (
     WorkspaceFilePolicy,
     WorkspaceFiles,
 )
-from agent_harness.roles.developer import DEVELOPER_ROLE_ID, developer_role
+from agent_harness.roles.developer import developer_role
+from agent_harness.roles.reviewer_tester import REVIEWER_TESTER_ROLE_ID, reviewer_tester_role
 from agent_harness.state.developer_tool_bindings import DeveloperToolBindings
 from agent_harness.state.invocations import LiveActionEntry
 from agent_harness.state.product_catalog import ProductCatalog, RoleApproval
@@ -274,8 +276,8 @@ def current_policy_granted(reader: DeveloperPolicyGrantReader, policy: Developer
         return False
 
 
-def _snapshot_developer_approval(
-    catalog: ProductCatalog, snapshot: ConfigurationSnapshot
+def _snapshot_role_approval(
+    catalog: ProductCatalog, snapshot: ConfigurationSnapshot, expected_role: RoleDefinition
 ) -> RoleApproval:
     from agent_harness.core.product_snapshot import require_product_snapshot
 
@@ -284,28 +286,32 @@ def _snapshot_developer_approval(
         (
             role
             for role in provenance.roles
-            if role.role_id == DEVELOPER_ROLE_ID and role.role_revision == developer_role().revision
+            if role.role_id == expected_role.role_id
+            and role.role_revision == expected_role.revision
         ),
         None,
     )
     if entry is None or entry.status != "PRODUCT" or entry.approval is None:
-        raise DeveloperToolError("snapshot provenance does not pin a PRODUCT Developer approval")
+        raise DeveloperToolError("snapshot provenance does not pin a PRODUCT Role approval")
     return entry.approval
 
 
-def _current_developer_approval_matches(
-    catalog: ProductCatalog, profile_id: str, pinned_approval: RoleApproval
+def _current_role_approval_matches(
+    catalog: ProductCatalog,
+    profile_id: str,
+    pinned_approval: RoleApproval,
+    expected_role: RoleDefinition,
 ) -> bool:
     try:
-        stored = catalog.get_role(DEVELOPER_ROLE_ID, developer_role().revision)
+        stored = catalog.get_role(expected_role.role_id, expected_role.revision)
         restrictions = catalog.get_live_restrictions(
-            DEVELOPER_ROLE_ID, developer_role().revision, profile_id
+            expected_role.role_id, expected_role.revision, profile_id
         )
     except Exception:
         return False
     return bool(
         stored is not None
-        and stored.definition.role == developer_role()
+        and stored.definition.role == expected_role
         and stored.definition.status == "PRODUCT"
         and stored.approval == pinned_approval
         and restrictions.role_status == "PRODUCT"
@@ -341,16 +347,18 @@ class DeveloperTools:
         clock: Callable[[], datetime],
         stop_event: asyncio.Event,
         command_runner: _CommandRunner | None = None,
+        *,
+        read_only: bool = False,
     ) -> None:
-        self._validate_lineage(request, snapshot, policy)
+        expected_role = self._validate_lineage(request, snapshot, policy, read_only=read_only)
         try:
-            approval_pin = _snapshot_developer_approval(catalog, snapshot)
+            approval_pin = _snapshot_role_approval(catalog, snapshot, expected_role)
         except Exception:
-            raise DeveloperToolError(
-                "snapshot provenance does not pin Developer approval"
-            ) from None
-        if not _current_developer_approval_matches(catalog, request.profile_id, approval_pin):
-            raise DeveloperToolError("current Developer approval differs from snapshot provenance")
+            raise DeveloperToolError("snapshot provenance does not pin Role approval") from None
+        if not _current_role_approval_matches(
+            catalog, request.profile_id, approval_pin, expected_role
+        ):
+            raise DeveloperToolError("current Role approval differs from snapshot provenance")
         if not current_policy_granted(grant_reader, policy):
             raise DeveloperToolError("current Developer policy grant does not match the snapshot")
         if not isinstance(stop_event, asyncio.Event):
@@ -367,6 +375,8 @@ class DeveloperTools:
         self._snapshot = snapshot
         self._policy = policy
         self._approval_pin = approval_pin
+        self._expected_role = expected_role
+        self._read_only = read_only
         self._bindings = bindings
         self._catalog = catalog
         self._grant_reader = grant_reader
@@ -376,10 +386,10 @@ class DeveloperTools:
         self._command_runner = command_runner
         self._files = WorkspaceFiles(workspace, policy.files)
         try:
-            if not _current_developer_approval_matches(catalog, request.profile_id, approval_pin):
-                raise DeveloperToolError(
-                    "current Developer approval changed during broker admission"
-                )
+            if not _current_role_approval_matches(
+                catalog, request.profile_id, approval_pin, expected_role
+            ):
+                raise DeveloperToolError("current Role approval changed during broker admission")
             if not current_policy_granted(grant_reader, policy):
                 raise DeveloperToolError(
                     "current Developer policy grant changed during broker admission"
@@ -399,6 +409,14 @@ class DeveloperTools:
         _validate_call_id(call_id)
         if not isinstance(tool_name, str) or not tool_name.isascii() or len(tool_name) > 96:
             return DeveloperToolResult(False, "unsupported Developer tool")
+        if self._read_only and tool_name in (
+            "harness_write_file",
+            "harness_replace_in_file",
+            "harness_mkdir",
+        ):
+            return DeveloperToolResult(
+                False, "workspace mutations are disabled in read-only sessions"
+            )
         try:
             normalized = _normalize_arguments(tool_name, arguments)
         except DeveloperToolError as error:
@@ -450,7 +468,9 @@ class DeveloperTools:
         request: ProviderExecutionRequest,
         snapshot: ConfigurationSnapshot,
         policy: DeveloperToolPolicy,
-    ) -> None:
+        *,
+        read_only: bool = False,
+    ) -> RoleDefinition:
         if (
             request.scope.project_id != policy.project_id
             or request.scope.project_id != snapshot.project.project_id
@@ -465,20 +485,25 @@ class DeveloperTools:
         roles = {role.role_id: role for role in snapshot.roles}
         agents = {agent.agent_id: agent for agent in snapshot.agents}
         profiles = {profile.profile_id: profile for profile in snapshot.profiles}
-        role = roles.get(DEVELOPER_ROLE_ID)
         agent = agents.get(request.agent_id)
         profile = profiles.get(request.profile_id)
-        if role != developer_role() or agent is None or profile is None:
-            raise DeveloperToolError("request does not resolve to the exact Developer source")
+        expected_role = (
+            reviewer_tester_role()
+            if read_only and agent is not None and agent.role_id == REVIEWER_TESTER_ROLE_ID
+            else developer_role()
+        )
+        if roles.get(expected_role.role_id) != expected_role or agent is None or profile is None:
+            raise DeveloperToolError("request does not resolve to the exact Role source")
         if (agent.role_id, agent.role_revision, agent.profile_id, agent.provider_id) != (
-            DEVELOPER_ROLE_ID,
-            developer_role().revision,
+            expected_role.role_id,
+            expected_role.revision,
             request.profile_id,
             request.provider.provider_id,
         ):
             raise DeveloperToolError("request Agent/Profile linkage does not match the snapshot")
         if profile.provider_id != request.provider.provider_id:
             raise DeveloperToolError("request Profile provider does not match the snapshot")
+        return expected_role
 
     def _intent(self, call_id: str, tool_name: str, arguments: dict[str, object]) -> ActionIntent:
         safe_arguments = dict(arguments)
@@ -626,15 +651,17 @@ class DeveloperTools:
             self._bindings.validate_identity()
             role, was_cancelled = await _drain(
                 asyncio.to_thread(
-                    self._catalog.get_role, DEVELOPER_ROLE_ID, developer_role().revision
+                    self._catalog.get_role,
+                    self._expected_role.role_id,
+                    self._expected_role.revision,
                 )
             )
             cancelled |= was_cancelled
             restrictions, was_cancelled = await _drain(
                 asyncio.to_thread(
                     self._catalog.get_live_restrictions,
-                    DEVELOPER_ROLE_ID,
-                    developer_role().revision,
+                    self._expected_role.role_id,
+                    self._expected_role.revision,
                     self._request.profile_id,
                 )
             )
@@ -643,7 +670,7 @@ class DeveloperTools:
             return False, cancelled
         exact_role = (
             role is not None
-            and role.definition.role == developer_role()
+            and role.definition.role == self._expected_role
             and role.definition.status == "PRODUCT"
             and role.approval == self._approval_pin
         )

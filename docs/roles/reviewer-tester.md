@@ -69,21 +69,22 @@ must include actionable findings; style preferences without a requirement basis 
 - No write access to the Developer workspace, repository, Task store, configuration, or external
   applications.
 - No network, provider, account, credential, secret, deployment, or external-write tools.
-- No shell by default. A future allowlisted local check runner may be considered only if it runs in
-  an isolated disposable copy and cannot alter the Developer result or contact external services.
+- Live Codex sessions require a current grant for the tool policy pinned to the Project snapshot.
+  They use a read-only sandbox and expose only `harness_list_files`, `harness_read_file`, and
+  `harness_run_command`. Native approval requests are denied.
+- `harness_run_command` runs only pinned, allowlisted checks in the CommandSandbox on a disposable
+  read-only copy.
 - No skills enabled by default. Any later skill must be Harness-owned, explicitly selected, and
   pinned to the Task.
 
 ## Accepted workspace and check boundary
 
 Review an immutable read-only snapshot pinned to the Developer result commit. If an approved check
-needs writable temporary state, run it only in a separate disposable copy with no network or
-provider access. No shell or check execution tool is enabled by default; any future allowlisted
-check runner must be Harness-owned, scoped, isolated and separately pinned to the Task.
+needs writable temporary state, it uses the CommandSandbox's isolated temporary storage with no
+network or provider access. The check must be configured in the pinned policy.
 
 The accepted verdict is exactly `APPROVE` or `REJECT`, with criterion-linked findings and an
-evidence summary. The accepted instructions, scoped read-only access, disabled-by-default tools,
-no network or external actions, and no default skills define the implementation boundary.
+evidence summary.
 
 ## Activation and workflow limits
 

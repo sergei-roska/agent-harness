@@ -3,29 +3,35 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import cast
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
-from codex_runner_support import PROJECT, CodexRunnerEnv, build_codex_env
+from codex_runner_support import AGENT, PROJECT, CodexRunnerEnv, build_codex_env
 from developer_codex_support import build_developer_codex_env
 from product_runner_support import NOW
+from test_developer_tools import MemoryJournal
 
 from agent_harness.contracts import AttemptRecord, ProviderExecutionRequest, RunScope
 from agent_harness.core.product_runner_types import AdapterContext
 from agent_harness.core.workspace_files import WorkspaceFilePolicy
-from agent_harness.providers.base import ActionPolicyDecision
+from agent_harness.providers.base import ActionAuthorizer, ActionPolicyDecision
 from agent_harness.providers.codex.adapter import (
     CodexAppServerAdapter,
     CodexRoleEnforcementUnavailableError,
+    _Outcome,
+    _Session,
 )
 from agent_harness.providers.codex.identity import IDENTITY
-from agent_harness.roles import developer_role
+from agent_harness.providers.codex.jsonrpc import JsonRpcRequest
+from agent_harness.providers.codex.method_policy import check_outgoing_developer_mediated
+from agent_harness.roles import developer_role, reviewer_tester_role
 from agent_harness.state import TaskKey
 
 
 def _context(env: CodexRunnerEnv, resolver: Callable[[str], Path] | None = None) -> AdapterContext:
     snapshot = env.snapshot
-    agent = snapshot.agents[0]
+    agent = next(item for item in snapshot.agents if item.agent_id == AGENT)
     profile = snapshot.profiles[0]
     return AdapterContext(
         task_key=TaskKey(project_id=PROJECT, task_id="task.direct"),
@@ -38,7 +44,7 @@ def _context(env: CodexRunnerEnv, resolver: Callable[[str], Path] | None = None)
 
 def _request_attempt(env: CodexRunnerEnv) -> tuple[ProviderExecutionRequest, AttemptRecord]:
     snapshot = env.snapshot
-    agent = snapshot.agents[0]
+    agent = next(item for item in snapshot.agents if item.agent_id == AGENT)
     scope = RunScope(project_id=PROJECT, task_id="task.direct", run_id="run.1")
     request = ProviderExecutionRequest(
         request_id="request.direct",
@@ -116,6 +122,82 @@ def test_runner_factory_refuses_missing_or_mismatched_developer_policy_pin_befor
     assert not env.received_log.exists()
     binding_root = env.state_root / "developer-bindings"
     assert tuple(binding_root.iterdir()) == ()
+
+
+@pytest.mark.parametrize("role", ["unknown", "reviewer"])
+def test_runner_factory_refuses_unenforceable_roles(tmp_path: Path, role: str) -> None:
+    role_definition = reviewer_tester_role() if role == "reviewer" else None
+    env = build_codex_env(tmp_path, role_definition=role_definition)
+    context = _context(env)
+    with pytest.raises(CodexRoleEnforcementUnavailableError) as refused:
+        env.runner._adapter_factory(context)
+    assert refused.value.role_id == context.agent.role_id
+    assert not env.received_log.exists()
+
+
+@pytest.mark.asyncio
+async def test_reviewer_starts_with_read_only_tools_and_refuses_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = build_codex_env(
+        tmp_path,
+        role_definition=reviewer_tester_role(),
+        developer_control_enabled=True,
+        developer_file_policy=WorkspaceFilePolicy(read_prefixes=("src",), write_prefixes=("src",)),
+    )
+    workspace = env.base / "workspace"
+    (workspace / "src").mkdir(parents=True)
+    context = _context(env)
+    adapter = cast(CodexAppServerAdapter, env.runner._adapter_factory(context))
+    request, attempt = _request_attempt(env)
+    journal = MemoryJournal()
+
+    async def call(method: str, params: dict[str, Any]) -> dict[str, object]:
+        assert method == "thread/start"
+        assert params["sandbox"] == "read-only"
+        assert [tool["name"] for tool in params["dynamicTools"]] == [
+            "harness_list_files",
+            "harness_read_file",
+            "harness_run_command",
+        ]
+        assert check_outgoing_developer_mediated(method, params).allowed
+        return {
+            "thread": {"id": "thread-review"},
+            "cwd": str(workspace),
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "user",
+            "sandbox": {"type": "readOnly", "networkAccess": False},
+        }
+
+    async def drive(session: _Session, path: Path, authorizer: ActionAuthorizer | None) -> _Outcome:
+        await adapter._start_thread(session, cast(Any, SimpleNamespace(call=call)), path)
+        session.turn_id = "turn-review"
+        session.started_at = session.now()
+        reply = await adapter._make_handler(session, authorizer)(
+            JsonRpcRequest(
+                id="write",
+                method="item/tool/call",
+                params={
+                    "threadId": session.thread_id,
+                    "turnId": session.turn_id,
+                    "callId": "write",
+                    "tool": "harness_write_file",
+                    "arguments": {"path": "src/result.txt", "content": "forbidden"},
+                },
+            )
+        )
+        assert not reply["success"]
+        assert reply["contentItems"][0]["text"] == (
+            "workspace mutations are disabled in read-only sessions"
+        )
+        return _Outcome("SUCCEEDED")
+
+    monkeypatch.setattr(adapter, "_drive_inner", drive)
+    result = await adapter.execute(request, env.snapshot, attempt, action_journal=journal)
+    assert result.exchange.result.outcome == "SUCCEEDED"
+    assert result.actions == ()
+    assert journal.entries == []
+    assert not (workspace / "src" / "result.txt").exists()
 
 
 @pytest.mark.asyncio

@@ -5,7 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from agent_harness.contracts import AccountProfile, AgentDefinition, ConfigurationSnapshot
+from agent_harness.contracts import (
+    AccountProfile,
+    AgentDefinition,
+    ConfigurationSnapshot,
+    RoleDefinition,
+)
 from agent_harness.core.developer_tools import (
     DeveloperPolicyGrantReader,
     DeveloperToolPolicy,
@@ -13,6 +18,11 @@ from agent_harness.core.developer_tools import (
 )
 from agent_harness.core.product_snapshot import require_product_snapshot
 from agent_harness.roles.developer import DEVELOPER_REVISION, DEVELOPER_ROLE_ID, developer_role
+from agent_harness.roles.reviewer_tester import (
+    REVIEWER_TESTER_REVISION,
+    REVIEWER_TESTER_ROLE_ID,
+    reviewer_tester_role,
+)
 from agent_harness.state.developer_tool_bindings import DeveloperToolBindings
 from agent_harness.state.product_catalog import ProductCatalog
 
@@ -78,11 +88,30 @@ def selected_developer_policy(
     profile: AccountProfile,
 ) -> DeveloperToolPolicy | None:
     """Return the policy only for the approved source Role and a current catalog approval."""
-    if agent.role_id != DEVELOPER_ROLE_ID:
+    if agent.role_id != DEVELOPER_ROLE_ID or agent.role_revision != DEVELOPER_REVISION:
         return None
-    expected_role = developer_role()
-    if agent.role_revision != DEVELOPER_REVISION:
+    return _selected_policy(settings, snapshot, agent, profile, developer_role())
+
+
+def selected_reviewer_policy(
+    settings: DeveloperControlSettings,
+    snapshot: ConfigurationSnapshot,
+    agent: AgentDefinition,
+    profile: AccountProfile,
+) -> DeveloperToolPolicy | None:
+    """Return the policy only for the approved Reviewer/Tester and its current grant."""
+    if agent.role_id != REVIEWER_TESTER_ROLE_ID or agent.role_revision != REVIEWER_TESTER_REVISION:
         return None
+    return _selected_policy(settings, snapshot, agent, profile, reviewer_tester_role())
+
+
+def _selected_policy(
+    settings: DeveloperControlSettings,
+    snapshot: ConfigurationSnapshot,
+    agent: AgentDefinition,
+    profile: AccountProfile,
+    expected_role: RoleDefinition,
+) -> DeveloperToolPolicy | None:
     role = next((item for item in snapshot.roles if item.role_id == agent.role_id), None)
     if role != expected_role or profile.profile_id != agent.profile_id:
         return None
@@ -99,7 +128,7 @@ def selected_developer_policy(
             (
                 item
                 for item in provenance.roles
-                if item.role_id == DEVELOPER_ROLE_ID and item.role_revision == DEVELOPER_REVISION
+                if item.role_id == agent.role_id and item.role_revision == agent.role_revision
             ),
             None,
         )
@@ -110,9 +139,9 @@ def selected_developer_policy(
         ):
             return None
         pinned_approval = provenance_role.approval
-        stored = settings.catalog.get_role(DEVELOPER_ROLE_ID, DEVELOPER_REVISION)
+        stored = settings.catalog.get_role(agent.role_id, agent.role_revision)
         restrictions = settings.catalog.get_live_restrictions(
-            DEVELOPER_ROLE_ID, DEVELOPER_REVISION, profile.profile_id
+            agent.role_id, agent.role_revision, profile.profile_id
         )
     except Exception:
         return None
@@ -134,4 +163,4 @@ def selected_developer_policy(
     return policy
 
 
-__all__ = ["DeveloperControlSettings", "selected_developer_policy"]
+__all__ = ["DeveloperControlSettings", "selected_developer_policy", "selected_reviewer_policy"]
