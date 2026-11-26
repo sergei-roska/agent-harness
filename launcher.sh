@@ -23,8 +23,8 @@ Start the local Agent Harness Control Plane bootstrap.
 UI is available at /ui/. The root redirects to it. Health is at /health, APIs are
 under /api/v1/, and API docs are at /docs. Fixture and Product roots cannot be enabled
 together. Product mode only queues submissions; it does not start Runtime or dispatch.
-Product resources must already exist, use the supported offline fake boundary, and have
-the selected snapshots bound to exact Project revisions.
+Product resources must already exist and have the selected snapshots bound to exact Project
+revisions. The server never starts a provider, so it may run next to a live Product owner.
 EOF
 }
 
