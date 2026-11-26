@@ -20,11 +20,13 @@ LOG=${WATCH_LOG:-$(dirname "$ROOT")/watch.log}
 cd "$REPO" || exit 2
 
 task_state() {
-  uv run --locked python -I "$HERE/api.py" GET "/api/v1/product/projects/$PROJECT_ID/tasks" 2>/dev/null \
+  # One Task read (verified get_task), not the Project list: cheaper and shorter store locks.
+  uv run --locked python -I "$HERE/api.py" GET "/api/v1/product/projects/$PROJECT_ID/tasks/$TASK_ID" 2>/dev/null \
     | python3 -c 'import json,sys
 raw=sys.stdin.read().split("\n",1)
-d=json.loads(raw[1]) if len(raw)>1 else {}
-print(next((t["task_state"] for t in d.get("tasks",[]) if t["task_id"]==sys.argv[1]),"ABSENT"))' "$TASK_ID" 2>/dev/null || echo "READ_ERROR"
+status=raw[0].strip()
+d=json.loads(raw[1]) if len(raw)>1 and raw[1].strip() else {}
+print((d.get("task") or {}).get("state") or ("ABSENT" if status=="404" else "READ_ERROR"))' 2>/dev/null || echo "READ_ERROR"
 }
 owner_state() {
   uv run --locked python -I -m agent_harness.control_plane.operator --state-root "$ROOT" --runtime-id "$RUNTIME_ID" product-runtime-inspect 2>/dev/null \
