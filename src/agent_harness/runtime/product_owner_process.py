@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -17,6 +18,11 @@ from agent_harness.runtime.product_owner import ProductRuntimeOwnerLoop, Product
 from agent_harness.runtime.product_startup import start_product_runtime
 
 _ID = TypeAdapter(OpaqueId)
+_DIAGNOSTIC_MAX_LINES = 20
+_DIAGNOSTIC_MAX_CHARS = 300
+_SECRET_PATTERN = re.compile(
+    r"(?i)(bearer\s+\S+|sk-[a-z0-9_-]+|(token|secret|password|api[_-]?key)\s*[=:]\s*\S+)"
+)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -105,11 +111,40 @@ def _canonical_state_root(value: str) -> Path:
     return root
 
 
-def _emit_failure() -> int:
-    print(
-        "Product Runtime child did not reach a verified STOPPED state",
-        file=sys.stderr,
-    )
+def _diagnostic_lines(error: BaseException | None, status: str | None) -> list[str]:
+    """Bounded `Type: message` chain, or the final owner status when no exception was raised."""
+    lines: list[str] = []
+    seen: set[int] = set()
+    current = error
+    while current is not None and id(current) not in seen:
+        if len(lines) >= _DIAGNOSTIC_MAX_LINES:
+            break
+        seen.add(id(current))
+        try:
+            message = " ".join(str(current).split())
+        except Exception:
+            message = "message unavailable"
+        line = f"{type(current).__qualname__}: {message}" if message else type(current).__qualname__
+        line = _SECRET_PATTERN.sub("[redacted]", line)
+        lines.append(line[:_DIAGNOSTIC_MAX_CHARS])
+        current = current.__cause__ or (
+            None if current.__suppress_context__ else current.__context__
+        )
+    if error is None and status is not None:
+        lines.append(f"Product owner result status: {status}"[:_DIAGNOSTIC_MAX_CHARS])
+    return lines
+
+
+def _emit_failure(error: BaseException | None = None, *, status: str | None = None) -> int:
+    try:
+        for line in _diagnostic_lines(error, status):
+            print(line, file=sys.stderr)
+        print(
+            "Product Runtime child did not reach a verified STOPPED state",
+            file=sys.stderr,
+        )
+    except OSError:
+        pass
     return 2
 
 
@@ -179,8 +214,8 @@ def _main(argv: Sequence[str] | None, *, offline_composition: object | None) -> 
             provider_runtime_digest=args.provider_runtime_digest[0],
             execution_basis=args.execution_basis[0],
         )
-    except (OSError, RuntimeError, ValueError, TypeError, ValidationError):
-        return _emit_failure()
+    except (OSError, RuntimeError, ValueError, TypeError, ValidationError) as error:
+        return _emit_failure(error)
 
     try:
         generation = start_product_runtime(
@@ -190,16 +225,16 @@ def _main(argv: Sequence[str] | None, *, offline_composition: object | None) -> 
             expected_launch_binding=launch_binding,
             _offline_composition=offline_composition,
         )
-    except (Exception, KeyboardInterrupt):
-        return _emit_failure()
+    except (Exception, KeyboardInterrupt) as error:
+        return _emit_failure(error)
 
     try:
         result: ProductRuntimeOwnerResult = asyncio.run(
             ProductRuntimeOwnerLoop(generation).run_until_stopped()
         )
-    except (Exception, asyncio.CancelledError, KeyboardInterrupt):
-        return _emit_failure()
-    return 0 if result.status == "STOPPED" else _emit_failure()
+    except (Exception, asyncio.CancelledError, KeyboardInterrupt) as error:
+        return _emit_failure(error)
+    return 0 if result.status == "STOPPED" else _emit_failure(status=result.status)
 
 
 if __name__ == "__main__":

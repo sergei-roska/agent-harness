@@ -478,7 +478,12 @@ def _product_data_for(
     operation: str, controller: ProductRuntimeProcessController, model: ContractModel | None
 ) -> tuple[str, Any, int]:
     if operation == "product-runtime-inspect":
-        return "OK", _inspection(controller.inspect()), 0
+        observed = controller.inspect()
+        return (
+            "OK",
+            {**_inspection(observed), "child_log_path": observed.child_log_path},
+            0,
+        )
     assert isinstance(model, _RuntimeCommandRequest)
     if operation == "product-runtime-start":
         result = controller.start(model.command)
@@ -504,6 +509,9 @@ def _product_data_for(
             "wait_status": result.wait_status,
             "spawned_candidate": result.spawned_candidate,
             "child_exit_code": result.child_exit_code,
+            "child_log_path": result.child_log_path,
+            "child_start_exit_code": result.child_start_exit_code,
+            "child_diagnostic_tail": result.child_diagnostic_tail,
         },
         code,
     )
