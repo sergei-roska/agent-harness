@@ -269,6 +269,41 @@ class SQLiteTaskStore(TaskStore):
         This skips history replay and configuration, execution, and artifact validation.
         Callers must load each Task with get_task before acting on it.
         """
+        receipts, next_cursor = self._list_project_task_head_receipts(
+            project_id, after=after, page_size=page_size
+        )
+        items = tuple(
+            TaskHeadSummary(
+                key=stored.key, runner_kind=stored.task.runner_kind, state=stored.task.state
+            )
+            for stored in (receipt.stored for receipt in receipts)
+        )
+        return TaskHeadPage(items=items, next_cursor=next_cursor)
+
+    def list_project_task_head_records(
+        self,
+        project_id: str,
+        *,
+        after: TaskPageCursor | None,
+        page_size: int,
+    ) -> TaskPage:
+        """Read current Task records for display without history replay or cross-store validation.
+
+        Use get_task for a verified read.
+        """
+        receipts, next_cursor = self._list_project_task_head_receipts(
+            project_id, after=after, page_size=page_size
+        )
+        items = tuple(receipt.stored for receipt in receipts)
+        return TaskPage(items=items, next_cursor=next_cursor)
+
+    def _list_project_task_head_receipts(
+        self,
+        project_id: str,
+        *,
+        after: TaskPageCursor | None,
+        page_size: int,
+    ) -> tuple[list[TaskWriteReceipt], TaskPageCursor | None]:
         valid_project_id = _validate_project_id(project_id)
         if type(page_size) is not int or not 1 <= page_size <= _MAX_TASK_PAGE_SIZE:
             raise ValueError("page_size must be an integer from 1 through 128")
@@ -310,7 +345,7 @@ class SQLiteTaskStore(TaskStore):
                 except (ValidationError, ValueError, TypeError) as error:
                     raise StorageCorruptionError("Task page index key is malformed") from error
 
-            items: list[TaskHeadSummary] = []
+            receipts: list[TaskWriteReceipt] = []
             for key, (_, created_at_us, storage_revision, write_id) in zip(
                 keys[:page_size], rows[:page_size], strict=True
             ):
@@ -332,9 +367,7 @@ class SQLiteTaskStore(TaskStore):
                 task = receipt.stored.task
                 if created_at_us != _task_created_at_us(task.created_at):
                     raise StorageCorruptionError("Task page index key does not match its Task")
-                items.append(
-                    TaskHeadSummary(key=key, runner_kind=task.runner_kind, state=task.state)
-                )
+                receipts.append(receipt)
 
             next_cursor: TaskPageCursor | None = None
             if len(rows) > page_size:
@@ -344,9 +377,8 @@ class SQLiteTaskStore(TaskStore):
                     created_at_us=last_created_at_us,
                     task_id=last_task_id,
                 )
-            page = TaskHeadPage(items=tuple(items), next_cursor=next_cursor)
             connection.commit()
-        return page
+        return receipts, next_cursor
 
     def write_task(self, request: TaskWriteRequest) -> TaskWriteReceipt:
         valid_request = _validate_request(request)
