@@ -67,8 +67,11 @@ from agent_harness.state.product_catalog import (
     CatalogEnablementRefused,
     CatalogProfile,
     CatalogReferenceError,
+    DefinitionTestOnlyRefused,
     ProductCatalogConflict,
+    ProfileNotEnabled,
     ProjectRepositoryRecord,
+    RoleNotApproved,
 )
 
 _MAX_INPUT = 1_048_576
@@ -708,11 +711,19 @@ def _error_code(error: Exception) -> str:
 
 
 def _refusal_detail(error: Exception) -> dict[str, str] | None:
-    """Fixed refusal identifiers only: a profile refusal code or the offending setting name."""
+    """Return refusal codes or the offending provider setting name."""
     if isinstance(error, CodexProfileOperationRefused):
         return {"refusal": error.code}
     if isinstance(error, ProductProviderSettingsRefused):
         return {"field": error.field}
+    if isinstance(error, ProfileNotEnabled):
+        return {"refusal": "PROFILE_NOT_ENABLED"}
+    if isinstance(error, RoleNotApproved):
+        return {"refusal": "ROLE_NOT_APPROVED"}
+    if isinstance(error, DefinitionTestOnlyRefused):
+        return {"refusal": "DEFINITION_TEST_ONLY"}
+    if isinstance(error, CatalogEnablementRefused):
+        return {"refusal": "ENABLEMENT_REFUSED"}
     return None
 
 
