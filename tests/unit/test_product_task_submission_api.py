@@ -43,6 +43,7 @@ from agent_harness.control_plane.product_api import ProductTaskSubmissionService
 from agent_harness.core.product_snapshot import PRODUCT_WORKSPACE_REF
 from agent_harness.state.artifacts import artifact_locator
 from agent_harness.state.execution import StoredExecutionBundle
+from agent_harness.state.interfaces import StorageUnavailable
 from agent_harness.state.product_catalog import (
     ProvenanceAgent,
     ProvenanceRole,
@@ -1430,6 +1431,17 @@ def test_product_task_review_route_maps_a_busy_runner_to_retryable_conflict() ->
     assert response.headers["cache-control"] == "no-store"
     assert response.json()["error"]["code"] == "review_busy"
     assert "private lock detail" not in response.content.decode()
+
+
+def test_product_task_review_route_maps_unavailable_task_store_to_retryable_conflict() -> None:
+    service, resources, _ = make_service()
+    task = _reviewable_task(resources, "task.product-api.review-store-busy")
+    resources.tasks.error = StorageUnavailable("Task database is busy or unavailable")
+
+    response = review(make_app(service), task.task.task_id)
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "review_busy"
 
 
 def test_product_task_review_route_refuses_mismatched_closure_evidence() -> None:
