@@ -67,6 +67,17 @@ def test_fixed_command_runs_with_clean_environment_and_bounded_output(
     assert result.contained
 
 
+def test_current_user_resolves_inside_sandbox() -> None:
+    code = (
+        "import pwd,os; print(pwd.getpwuid(os.getuid()).pw_name); "
+        "assert sorted(os.listdir('/etc')) == ['group', 'passwd']"
+    )
+    with _input() as raw:
+        result = asyncio.run(_catalog(("-c", code)).run("check", Path(raw)))
+    assert result.exit_code == 0, result.stderr.decode(errors="replace")
+    assert result.stdout == b"harness\n"
+
+
 def test_unknown_id_and_injected_arguments_are_denied() -> None:
     with _input() as raw:
         sandbox = _catalog(("-c", "print('fixed')"))
