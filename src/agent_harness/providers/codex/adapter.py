@@ -145,6 +145,7 @@ from agent_harness.state.invocations import (
     ProcessUseJournalStore,
     ProviderInvocationKey,
     ProviderInvocationPlan,
+    invocation_plan_digest,
 )
 
 # Kick-off user text. The task itself travels as thread developerInstructions; the request
@@ -1098,7 +1099,7 @@ class CodexAppServerAdapter:
                         request_id=request.request_id,
                     ),
                     attempt_id=session.request.attempt_id,
-                    plan_digest=hashlib.sha256(plan.model_dump_json().encode("ascii")).hexdigest(),
+                    plan_digest=invocation_plan_digest(plan),
                 )
                 try:
                     verify_auth_file_identity(launch.layout, launch.auth_file_identity)
