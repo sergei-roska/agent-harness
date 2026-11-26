@@ -34,6 +34,8 @@ REVIEWER_REPORT_KIND: Final = "REVIEWER_ROLE_REPORT"
 
 Text = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=4096)]
 ShortText = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=64)]
+# Echo fields a model may add; never compared, so any short string (even empty) is accepted.
+IgnoredEcho = Annotated[str, StringConstraints(strict=True, max_length=1024)]
 Excerpt = Annotated[str, StringConstraints(strict=True, max_length=2048)]
 HandoffDirection = Literal["TO_REVIEWER", "TO_DEVELOPER"]
 DiagnosticReason = Literal["MALFORMED", "MISMATCH"]
@@ -144,15 +146,14 @@ class CriterionEvidence(ContractModel):
 class ReviewerOutput(ContractModel):
     """What the Reviewer/Tester returns as its final message; the Harness never trusts it blindly.
 
-    The echoed request and result identities must equal the stored request, otherwise the output
-    is a diagnostic, never a verdict.
+    The optional request_sha256, result_sha256 and head_commit echoes are ignored.
     """
 
     verdict: Verdict
     round_number: RoundNumber
-    request_sha256: Sha256Hex
-    result_sha256: Sha256Hex
-    head_commit: GitCommitId
+    request_sha256: IgnoredEcho | None = None
+    result_sha256: IgnoredEcho | None = None
+    head_commit: IgnoredEcho | None = None
     findings: tuple[Finding, ...] = Field(default=(), max_length=100)
     checks_reviewed: tuple[Text, ...] = Field(default=(), max_length=100)
     criterion_evidence: tuple[CriterionEvidence, ...] = Field(default=(), max_length=100)

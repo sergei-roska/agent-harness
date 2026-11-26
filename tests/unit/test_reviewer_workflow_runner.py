@@ -12,6 +12,8 @@ from product_runner_support import RunnerEnv, make_env, submit
 from agent_harness.contracts import ArtifactReference
 from agent_harness.contracts.reviewer_artifacts import (
     HandoffDocument,
+    ReviewerDiagnosticDocument,
+    ReviewerReportDocument,
     ReviewRequestDocument,
     decode_document,
 )
@@ -33,19 +35,15 @@ def developer(env: RunnerEnv, version: int) -> None:
     env.factory_queue.append(env.scripted(write={"greeting.txt": text}, message=f"Done {version}."))
 
 
-def reviewer(env: RunnerEnv, verdict: str, *, round_number: int | None = None) -> None:
-    """Queue a fake Reviewer whose final message echoes the stored review request."""
+def reviewer(env: RunnerEnv, verdict: str, *, result_sha256: str | None = None) -> None:
+    """Queue a fake Reviewer that echoes the round and optionally a legacy result digest."""
 
     def make(context: Any) -> Any:
-        bundle = env.bundle()
-        number = round_number or max(
+        number = max(
             int(a.artifact_id.rsplit(".", 1)[1])
-            for a in bundle.artifacts
+            for a in env.bundle().artifacts
             if a.artifact_id.startswith("artifact.review_request.")
         )
-        request_id = f"artifact.review_request.{number}"
-        request = decode_document(ReviewRequestDocument, stored(env, request_id))
-        record = next(a for a in bundle.artifacts if a.artifact_id == request_id)
         finding = {
             "severity": "HIGH",
             "criterion": "greeting.txt exists on the Task branch.",
@@ -56,9 +54,7 @@ def reviewer(env: RunnerEnv, verdict: str, *, round_number: int | None = None) -
             {
                 "verdict": verdict,
                 "round_number": number,
-                "request_sha256": record.content_sha256,
-                "result_sha256": request.result.sha256,
-                "head_commit": request.result.head_commit,
+                **({"result_sha256": result_sha256} if result_sha256 is not None else {}),
                 "findings": [finding] if verdict == "REJECT" else [],
                 "checks_reviewed": ["read the diff"],
                 "criterion_evidence": [{"criterion": "c1", "evidence": "greeting.txt"}],
@@ -80,7 +76,7 @@ async def test_reject_rework_approve_reaches_user_review_once(tmp_path: Path) ->
     developer(env, 1)
     reviewer(env, "REJECT")
     developer(env, 2)
-    reviewer(env, "APPROVE")
+    reviewer(env, "APPROVE", result_sha256="garbled")
     outcome = await env.runner.run(env.key())
     assert outcome.status == "WAITING_FOR_APPROVAL"
     bundle = env.bundle()
@@ -93,11 +89,41 @@ async def test_reject_rework_approve_reaches_user_review_once(tmp_path: Path) ->
         "artifact.result",
         "artifact.result.rework.1",
     ]
+    for number, verdict in ((1, "REJECT"), (2, "APPROVE")):
+        request_id = f"artifact.review_request.{number}"
+        request = decode_document(ReviewRequestDocument, stored(env, request_id))
+        report = decode_document(
+            ReviewerReportDocument, stored(env, f"artifact.reviewer_report.{number}")
+        )
+        assert report.verdict == verdict
+        assert report.result == request.result
+        assert report.request_sha256 == next(
+            a.content_sha256 for a in bundle.artifacts if a.artifact_id == request_id
+        )
     # Repeating the call dispatches nothing (the fake queue is empty and would raise).
     assert (await env.runner.run(env.key())).status == "WAITING_FOR_APPROVAL"
     assert len(env.bundle().steps) == 4
     closed = await env.runner.record_review(env.key(), decision="APPROVED", actor_id="user.owner")
     assert closed.status == "CLOSED" and closed.task_state == "COMPLETED"
+
+
+@pytest.mark.parametrize(
+    ("message", "reason"),
+    [
+        ('{"verdict": "APPROVE", "round_number": 2}', "MISMATCH"),
+        ("{", "MALFORMED"),
+    ],
+)
+async def test_invalid_reviewer_output(tmp_path: Path, message: str, reason: str) -> None:
+    env = make_env(tmp_path, limits=LIMITS, reviewer=True)
+    await submit(env)
+    developer(env, 1)
+    env.factory_queue.append(env.scripted(message=message))
+    assert (await env.runner.run(env.key())).status == "WAITING_FOR_APPROVAL"
+    diagnostic = decode_document(
+        ReviewerDiagnosticDocument, stored(env, "artifact.reviewer_diagnostic.1")
+    )
+    assert diagnostic.reason == reason
 
 
 async def test_unchanged_result_reaches_user_review_without_another_round(
@@ -175,6 +201,12 @@ async def test_lost_ack_handoff_replays_without_a_duplicate_step(
     again = replay(env, document)
     assert again.replayed and again.step.step_id == document.target_step_id
     assert step_agents(env) == ["agent.alpha", "agent.rev"]
+    prompt = env.runner._render_workflow_input(env.bundle(), "agent.rev")
+    assert "Echo round_number=1." in prompt
+    assert "request_sha256=" not in prompt
+    assert "result_sha256=" not in prompt
+    assert "head_commit=" not in prompt
+    assert "harness_run_command" in prompt
     reviewer(env, "APPROVE")
     assert (await env.runner.run(env.key())).status == "WAITING_FOR_APPROVAL"
     assert len(env.bundle().steps) == 2 and len(env.bundle().attempts) == 2
