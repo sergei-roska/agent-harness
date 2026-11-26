@@ -8,6 +8,8 @@ import os
 import pwd
 import signal
 import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -287,21 +289,30 @@ class CommandSandbox:
                 raise CommandSandboxError(
                     "configured executable identity changed during validation"
                 )
-            argv = _sandbox_argv(spec, roots, root_fd, exe_fd, status_write_fd)
-            process = await asyncio.create_subprocess_exec(
-                *argv,
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env={
-                    "HOME": "/tmp/home",
-                    "TMPDIR": "/tmp",
-                    "PATH": "/usr/bin:/bin",
-                    "LANG": "C.UTF-8",
-                },
-                start_new_session=True,
-                pass_fds=(root_fd, exe_fd, status_write_fd),
-            )
+            uid, gid = os.getuid(), os.getgid()
+            passwd = f"harness:x:{uid}:{gid}:Harness check:/tmp/home:/usr/bin/false\n"
+            group = f"harness:x:{gid}:\n"
+            with (
+                _sandbox_data_pipe(passwd.encode("ascii")) as passwd_fd,
+                _sandbox_data_pipe(group.encode("ascii")) as group_fd,
+            ):
+                argv = _sandbox_argv(
+                    spec, roots, root_fd, exe_fd, status_write_fd, passwd_fd, group_fd
+                )
+                process = await asyncio.create_subprocess_exec(
+                    *argv,
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env={
+                        "HOME": "/tmp/home",
+                        "TMPDIR": "/tmp",
+                        "PATH": "/usr/bin:/bin",
+                        "LANG": "C.UTF-8",
+                    },
+                    start_new_session=True,
+                    pass_fds=(root_fd, exe_fd, status_write_fd, passwd_fd, group_fd),
+                )
         except CommandSandboxError:
             os.close(status_read_fd)
             raise
@@ -323,8 +334,27 @@ class CommandSandbox:
         return result
 
 
+@contextmanager
+def _sandbox_data_pipe(data: bytes) -> Iterator[int]:
+    read_fd, write_fd = os.pipe()
+    try:
+        try:
+            os.write(write_fd, data)
+        finally:
+            os.close(write_fd)
+        yield read_fd
+    finally:
+        os.close(read_fd)
+
+
 def _sandbox_argv(
-    spec: CommandSpec, roots: tuple[Path, ...], root_fd: int, exe_fd: int, status_fd: int
+    spec: CommandSpec,
+    roots: tuple[Path, ...],
+    root_fd: int,
+    exe_fd: int,
+    status_fd: int,
+    passwd_fd: int,
+    group_fd: int,
 ) -> list[str]:
     argv = [
         _BWRAP,
@@ -352,6 +382,12 @@ def _sandbox_argv(
             "--ro-bind-fd",
             str(root_fd),
             "/workspace",
+            "--ro-bind-data",
+            str(passwd_fd),
+            "/etc/passwd",
+            "--ro-bind-data",
+            str(group_fd),
+            "/etc/group",
             "--symlink",
             "usr/bin",
             "/bin",
