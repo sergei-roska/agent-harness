@@ -12,6 +12,14 @@ otherwise attempts Product discovery. The Product view can queue Task, cancellat
 requests. Receipts describe request handling, not Task outcomes. Artifact metadata can link to a
 server-verified download; metadata alone does not verify bytes. The Product Runtime page reports
 recorded journal facts only; its Start and Stop controls remain unavailable. See [MASTER_PLAN section 284](docs/MASTER_PLAN.md#284-m2-product-artifact-download-ui-2026-11-11).
+
+The Product [dashboard](docs/ui-spec/IMPLEMENTATION.md) includes a paged
+Status Board at `/ui/?mode=product#tasks`. Select a Project to see its Tasks
+grouped by recorded state. Search and counts apply to the current page.
+Open a card for exact details or use New Ticket to queue a Task request.
+The Runtime and Connections tabs lead to the existing status and profiles
+pages.
+
 An offline process-bound reconciliation regression exercises the stopped-owner command through
 ProductRunner using disposable state and a fake systemd/process-use boundary. It confirms the Task
 remains RECOVERING after the USER decision; it does not establish live Codex or systemd behavior.
@@ -891,8 +899,8 @@ The user accepted the [interactive UI prototype](docs/ui-review/README.md) as th
 
 The [Product UI screen passes](docs/ui-spec/README.md) capture the owner-authored
 [dashboard prototype](artifacts/dashboard) as the requirement for the Product UI
-rebuild. They trace observed behavior and current API support. The application
-at `/ui/` still serves the existing shell.
+rebuild. They trace observed behavior and current API support. The Product shell and
+Status Board now use that layout, with the existing fixture UI still available.
 
 ## Start here
 

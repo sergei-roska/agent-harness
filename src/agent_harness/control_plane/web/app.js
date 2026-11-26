@@ -6,6 +6,7 @@
   const sidebar = document.getElementById('sidebar');
   const menuButton = document.getElementById('menuButton');
   const sidebarCloseButton = document.getElementById('sidebarCloseButton');
+  const productWorkspaceNav = document.getElementById('productWorkspaceNav');
   const selector = document.getElementById('projectSelector');
   const pages = ['overview', 'configuration', 'tasks', 'task-detail', 'runtime', 'profiles', 'history'];
   const requestTimeout = 10000;
@@ -32,6 +33,8 @@
     productTasksError: null,
     productTasksStale: false,
     productTasksLoading: false,
+    productBoardSearch: '',
+    productAuthoringOpen: false,
     productTaskPageStarts: [null],
     productTaskPageIndex: 0,
     productTaskNextCursor: null,
@@ -157,6 +160,8 @@
     const focused = document.activeElement;
     const inside = Boolean(focused) && region.contains(focused);
     const key = inside ? focused.getAttribute('data-focus-key') : null;
+    const selection = inside && typeof focused.selectionStart === 'number' ?
+      [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
     render();
     if (!inside) return;
     const enabled = Array.from(region.querySelectorAll('button, a[href], input, select, textarea')).filter(node => !node.disabled);
@@ -167,7 +172,12 @@
       target = app.querySelector('h1');
       if (target) target.tabIndex = -1;
     }
-    if (target) target.focus({ preventScroll: true });
+    if (target) {
+      target.focus({ preventScroll: true });
+      if (selection && target === keyedTarget && typeof target.setSelectionRange === 'function') {
+        target.setSelectionRange(...selection);
+      }
+    }
   }
 
   function panelMessage(target, text, kind) {
@@ -462,7 +472,8 @@
 
   function navigate(route) {
     const shouldFocusPageHeading =
-      app.contains(document.activeElement) || sidebar.contains(document.activeElement);
+      app.contains(document.activeElement) || sidebar.contains(document.activeElement) ||
+      productWorkspaceNav.contains(document.activeElement);
     if (shouldFocusPageHeading) focusPageHeadingAfterRouteChange = true;
     closeMenu(false);
     invalidateProductReviewReport();
@@ -481,6 +492,8 @@
 
   function renderRoute() {
     const route = activeRoute();
+    root.dataset.mode = state.mode;
+    productWorkspaceNav.hidden = state.mode !== 'product';
     const onProductRuntimePage = state.mode === 'product' && route === 'runtime';
     if (state.productRuntimePageActive && !onProductRuntimePage) {
       invalidateProductRuntimePageRequest();
@@ -498,7 +511,10 @@
       if (link.dataset.route === (route === 'task-detail' ? 'tasks' : route)) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     });
-    document.getElementById('breadcrumb').textContent = 'Workspace / ' + route.replaceAll('-', ' ').replace(/\b\w/g, letter => letter.toUpperCase());
+    const breadcrumbRoute = state.mode === 'product' && (route === 'tasks' || route === 'task-detail') ?
+      (route === 'task-detail' ? 'Board / Task details' : 'Board') :
+      route.replaceAll('-', ' ').replace(/\b\w/g, letter => letter.toUpperCase());
+    document.getElementById('breadcrumb').textContent = 'Workspace / ' + breadcrumbRoute;
     const onProfilesPage = state.mode === 'product' && route === 'profiles';
     if (!onProfilesPage && state.profilesRoute) {
       state.profilesRequest += 1;
@@ -537,7 +553,7 @@
         (state.mode === 'product' ? 'Project selection stays active across pages.' : 'Project data is unavailable.');
       document.getElementById('modeLabel').textContent = state.mode === 'product' ? 'Product data' : 'Product data unavailable';
       document.getElementById('modeNote').textContent = state.mode === 'product' ?
-        'Project details and current Tasks are read-only. Task, cancellation and resume requests can be queued; Runtime and provider controls are unavailable. Eligible Tasks can be reviewed after opening the current report; rejection closes the Task as failed.' :
+        'Use Runtime to see the last recorded owner state.' :
         'Product data could not be confirmed. Fixture data is not substituted.';
       return;
     }
@@ -660,7 +676,7 @@
     app.append(el('article', { className: 'card empty-state' }, [
       el('h2', { text: 'Unavailable in this read-only view' }),
       el('p', { text: 'Project configuration editing and history are unavailable here.' }),
-      button('Open Tasks', () => navigate('tasks'), '', !state.productProjectId),
+      button('Open Board', () => navigate('tasks'), '', !state.productProjectId),
     ]));
     const reviewDecisionPanel = renderProductReviewDecisionPanel(null);
     if (reviewDecisionPanel) app.append(reviewDecisionPanel);
@@ -1236,13 +1252,13 @@
     const body = el('div', { className: 'runtime-summary' });
     if (project) {
       body.append(el('div', { className: 'revision-line' }, [statusBadge('PRODUCT'), el('span', { text: project.project_id + ' / revision ' + project.config_revision })]));
-      body.append(el('p', { text: 'Project details and current Task records are read-only. Task, cancellation and resume requests can be queued from Tasks; Runtime and provider controls are unavailable. Eligible Tasks can be reviewed after opening the current report; rejection closes the Task as failed.' }));
-      body.append(keyed(button('Open Tasks', () => navigate('tasks'), 'primary', false), 'product-open-tasks'));
+      body.append(el('p', { text: 'Project details and current Task records are read-only. Task, cancellation and resume requests can be queued from Board; Runtime start and stop controls are unavailable. Eligible Tasks can be reviewed after opening the current report; rejection closes the Task as failed.' }));
+      body.append(keyed(button('Open Board', () => navigate('tasks'), 'primary', false), 'product-open-tasks'));
     } else {
       body.append(el('p', { className: 'inline-message warning', role: 'status', text: state.productProjects.length ? 'Choose a Project from the selector.' : 'No Project is available.' }));
     }
     app.append(card('Product Project', 'Existing resources', body));
-    app.append(el('p', { className: 'inline-message subtle', role: 'status', text: 'Task, cancellation and resume requests can be queued. Current Task records are read-only; Runtime and provider controls are unavailable. Eligible Tasks can be reviewed after opening the current report; rejection closes the Task as failed.' }));
+    app.append(el('p', { className: 'inline-message subtle', role: 'status', text: 'Task, cancellation and resume requests can be queued. Current Task records are read-only; Runtime start and stop controls are unavailable. Eligible Tasks can be reviewed after opening the current report; rejection closes the Task as failed.' }));
     const reviewDecisionPanel = renderProductReviewDecisionPanel(null);
     if (reviewDecisionPanel) app.append(reviewDecisionPanel);
   }
@@ -1250,7 +1266,19 @@
   function renderProductTasks() {
     app.replaceChildren();
     const project = selectedProductProject();
-    app.append(heading('Tasks', 'Current Tasks', project ? 'Current Tasks for ' + project.name + '. Queued requests without a Task are not listed yet.' : 'Choose a Project to view its current Tasks.'));
+    const canAuthor = Boolean(project) && !state.productSubmissionRecord &&
+      !state.productSubmissionRecordError && !state.productSubmissionStorageError;
+    const authoringVisible = canAuthor && state.productAuthoringOpen;
+    const newTicket = keyed(button(authoringVisible ? 'Close New Ticket' : 'New Ticket', () => {
+      state.productAuthoringOpen = !state.productAuthoringOpen;
+      renderKeepingFocus(app, renderProductTasks);
+      if (state.productAuthoringOpen) {
+        const goal = document.getElementById('productTaskGoal');
+        if (goal) goal.focus();
+      }
+    }, 'primary product-board-new-ticket', !canAuthor), 'product-new-ticket');
+    newTicket.setAttribute('aria-expanded', String(authoringVisible));
+    app.append(heading('Product workspace', 'Board', project ? 'Tasks for ' + project.name + '. Counts and search apply to this page.' : 'Choose a Project to view its current Tasks.', newTicket));
     const submissionPanel = renderProductSubmissionPanel(project);
     if (submissionPanel) app.append(submissionPanel);
     const reviewDecisionPanel = renderProductReviewDecisionPanel(null);
@@ -1263,7 +1291,10 @@
       return;
     }
     const body = el('div', { className: 'task-list-wrap' });
-    const actions = el('div', { className: 'actions' });
+    const actions = el('div', { className: 'actions product-board-toolbar' });
+    const search = keyed(el('input', { type: 'search', id: 'productBoardSearch', 'aria-label': 'Search Task IDs on this page', placeholder: 'Search Task IDs' }), 'product-board-search');
+    search.value = state.productBoardSearch;
+    actions.append(search);
     actions.append(keyed(button(state.productTasksLoading ? 'Loading page...' : state.productTasksError ? 'Retry page' : 'Refresh Tasks', () => {
       state.productPageFocusKey = 'product-refresh-tasks';
       loadProductTasks();
@@ -1297,20 +1328,15 @@
     } else if (state.productTasksError && state.productTasksStale) {
       body.append(el('p', { className: 'inline-message warning', role: 'status', text: 'The latest page read failed. The visible Task page is stale and must not be treated as current: ' + state.productTasksError }));
     }
-    const rows = el('div', { className: 'task-list' });
-    if (Array.isArray(state.productTasks)) {
-      if (!state.productTasks.length) {
-        rows.append(el('article', { className: 'task-row' }, [
-          el('strong', { text: 'No Tasks on this page' }),
-          el('p', { className: 'help', text: 'Queued requests without a Task are not listed yet.' }),
-        ]));
-      } else {
-        state.productTasks.forEach(task => rows.append(productTaskRow(task, state.productTasksStale)));
-      }
-    }
-    body.append(rows);
-    body.append(el('p', { className: 'help', text: 'Task states and Run details are read-only. Cancellation and resume requests can be queued from Task details; their receipts do not confirm a Task outcome.' }));
-    app.append(card('Current Tasks', 'Read only', body));
+    const board = el('div', { className: 'product-board-grid' });
+    const renderBoard = () => renderProductBoard(board);
+    search.addEventListener('input', () => {
+      state.productBoardSearch = search.value;
+      renderBoard();
+    });
+    renderBoard();
+    body.append(board);
+    app.append(body);
   }
 
   function productSubmissionDraft(project) {
@@ -1390,7 +1416,7 @@
       ]);
       return card('Task request unavailable', 'Retry protection', body);
     }
-    if (!project) return null;
+    if (!project || !state.productAuthoringOpen) return null;
 
     const draft = productSubmissionDraft(project);
     const form = el('form', { className: 'product-submit-form' });
@@ -1594,6 +1620,7 @@
     state.productSubmissionDrafts.set(record.project_id + '\u0000' + record.project_revision, {
       goal: '', criteria: '', constraints: '',
     });
+    state.productAuthoringOpen = true;
     setNotice('The previous queue receipt is retained by the server. A new request will receive a different request ID.', 'subtle');
     renderProductSubmissionState();
   }
@@ -1859,16 +1886,55 @@
     renderProductResumeState();
   }
 
+  function renderProductBoard(target) {
+    target.replaceChildren();
+    if (!Array.isArray(state.productTasks)) return;
+    const lanes = [
+      { key: 'pending', label: 'Pending', states: ['PENDING', 'WAITING_FOR_QUOTA'] },
+      { key: 'progress', label: 'In Progress', states: ['RUNNING'] },
+      { key: 'attention', label: 'Needs Attention', states: ['WAITING_FOR_APPROVAL', 'RECOVERING'] },
+      { key: 'closed', label: 'Closed', states: ['COMPLETED', 'FAILED', 'CANCELLED'] },
+    ];
+    const known = new Set(lanes.flatMap(lane => lane.states));
+    if (state.productTasks.some(task => !known.has(task.task_state))) {
+      lanes.push({ key: 'other', label: 'Other states', states: [] });
+    }
+    const query = state.productBoardSearch.trim().toLowerCase();
+    const visible = state.productTasks.filter(task => task.task_id.toLowerCase().includes(query));
+    if (!state.productTasks.length || !visible.length) {
+      target.append(el('p', { className: 'product-board-empty', role: 'status', text: !state.productTasks.length ?
+        'No Tasks on this page. Queued requests without a Task are not listed yet.' :
+        'No Task IDs match this search on the current page.' }));
+    }
+    lanes.forEach(lane => {
+      const tasks = visible.filter(task => lane.key === 'other' ? !known.has(task.task_state) : lane.states.includes(task.task_state));
+      const column = el('section', { className: 'product-board-column', 'data-lane': lane.key });
+      const header = el('div', { className: 'product-board-column-header' });
+      header.append(el('h2', { text: lane.label }), el('span', { className: 'product-board-count', 'aria-label': tasks.length + ' Tasks on this page', text: String(tasks.length) }));
+      const cards = el('div', { className: 'product-board-cards' });
+      if (!tasks.length) cards.append(el('p', { className: 'product-board-empty', text: 'No matching Tasks' }));
+      tasks.forEach(task => cards.append(productTaskRow(task, state.productTasksStale)));
+      column.append(header, cards);
+      target.append(column);
+    });
+  }
+
   function productTaskRow(task, stale) {
-    const row = el('article', { className: 'task-row' });
-    const summary = el('div', { className: 'task-row-summary' });
-    summary.append(el('strong', { text: task.task_id }), productStatusBadge(task.task_state));
-    row.append(summary);
-    row.append(el('div', { className: 'help', text: 'Created ' + task.created_at + ' / Updated ' + task.updated_at }));
-    row.append(el('div', { className: 'help', text: 'Current Run: ' + (task.current_run_id || 'none') }));
-    if (stale) row.append(el('p', { className: 'inline-message warning', role: 'status', text: 'This Task row is from the last successful read and may be out of date.' }));
-    row.append(keyed(button('Open Task details', () => navigate('task-detail/' + encodeURIComponent(task.task_id)), '', stale), 'product-open:' + task.task_id));
-    return row;
+    const attributes = { className: 'product-board-card' };
+    if (!stale) attributes.href = '#task-detail/' + encodeURIComponent(task.task_id);
+    const item = keyed(el(stale ? 'article' : 'a', attributes), 'product-open:' + task.task_id);
+    const badge = task.task_state === 'PENDING' ? statusBadge(task.task_state) : productStatusBadge(task.task_state);
+    item.append(el('strong', { className: 'product-board-ticket-id', text: task.task_id }), badge);
+    const updated = Date.parse(task.updated_at);
+    if (Number.isFinite(updated)) {
+      item.append(el('time', {
+        className: 'product-board-card-meta',
+        datetime: task.updated_at,
+        title: task.updated_at,
+        text: 'Updated ' + new Date(updated).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }),
+      }));
+    }
+    return item;
   }
 
   function renderProductTaskDetail() {
@@ -3427,7 +3493,11 @@
     state.productTasksLoading = true;
     state.productTasksError = null;
     state.productTaskNextCursor = null;
-    renderKeepingFocus(app, () => renderProductTasks());
+    const focusedKey = document.activeElement.getAttribute('data-focus-key');
+    renderKeepingFocus(app, renderProductTasks);
+    if (focusedKey === 'product-previous-page' || focusedKey === 'product-next-page') {
+      app.querySelector('[data-focus-key="product-refresh-tasks"]').focus({ preventScroll: true });
+    }
     const query = '?limit=32' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
     try {
       const result = await api('/product/projects/' + encodeURIComponent(project.project_id) + '/tasks' + query);
@@ -3575,7 +3645,7 @@
 
     const taskCard = el('article', { className: 'card domain-card' });
     taskCard.append(el('div', { className: 'eyebrow', text: 'Tasks' }), el('h2', { text: 'Project-scoped task history' }), el('p', { text: state.projectId ? 'Inspect verified results, evaluation reports and cancellation status for the selected project.' : 'Choose or create a project before viewing its Tasks.' }));
-    taskCard.append(keyed(button('Open Tasks', () => navigate('tasks'), '', !state.projectId), 'open-tasks'));
+    taskCard.append(keyed(button('Open Board', () => navigate('tasks'), '', !state.projectId), 'open-tasks'));
     app.append(el('div', { className: 'grid domain-grid' }, [taskCard]));
   }
 
@@ -4175,7 +4245,7 @@
       if (productRequested) {
         const connected = await loadProductProjects();
         if (!connected) throw new Error(state.productProjectsError || 'The Product API is unavailable.');
-        setNotice('Connected. Task, cancellation and resume requests can be queued; Runtime and provider controls are unavailable. Eligible Tasks can be reviewed after opening the current report; rejection closes the Task as failed.', '');
+        setNotice('Connected to the Product Control Plane.', 'connected');
         return;
       }
       const status = await api('/status');
@@ -4192,7 +4262,7 @@
       } else {
         const connected = await loadProductProjects();
         if (!connected) throw new Error(state.productProjectsError || 'The Product API is unavailable.');
-        setNotice('Connected. Task, cancellation and resume requests can be queued; Runtime and provider controls are unavailable. Eligible Tasks can be reviewed after opening the current report; rejection closes the Task as failed.', 'subtle');
+        setNotice('Connected to the Product Control Plane.', 'connected');
       }
     } catch (error) {
       if (state.mode === 'fixture') state.configured = false;
@@ -4255,6 +4325,8 @@
       state.productTasksError = null;
       state.productTasksStale = false;
       state.productTasksLoading = false;
+      state.productBoardSearch = '';
+      state.productAuthoringOpen = false;
       state.productTaskPageStarts = [null];
       state.productTaskPageIndex = 0;
       state.productTaskNextCursor = null;
@@ -4292,7 +4364,8 @@
   if (!location.hash) history.replaceState(null, '', '#overview');
   window.addEventListener('hashchange', event => {
     const shouldFocusPageHeading = focusPageHeadingAfterRouteChange ||
-      app.contains(document.activeElement) || sidebar.contains(document.activeElement);
+      app.contains(document.activeElement) || sidebar.contains(document.activeElement) ||
+      productWorkspaceNav.contains(document.activeElement);
     focusPageHeadingAfterRouteChange = false;
     closeMenu(false);
     invalidateProductReviewReport();

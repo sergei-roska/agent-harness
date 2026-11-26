@@ -42,16 +42,35 @@ Record desktop and narrow layouts in both themes, keyboard focus and dialog
 dismissal, Project and Task navigation, and loading, empty, error and wait
 states. Use the existing Product API tests for any changed contract.
 
-## Owner decisions
+## Implemented Status Board
 
-Each reference is an ID in the linked screen pass. The first four rows affect
-the initial Board and Ticket workflow. The remaining rows apply when the
-corresponding features enter scope.
+The Product shell has Board, Runtime and Connections tabs. Board keeps the
+`#tasks` route and groups the current page of up to 32 Task records:
+
+| Column | Recorded Task states |
+| --- | --- |
+| Pending | `PENDING`, `WAITING_FOR_QUOTA` |
+| In Progress | `RUNNING` |
+| Needs Attention | `WAITING_FOR_APPROVAL`, `RECOVERING` |
+| Closed | `COMPLETED`, `FAILED`, `CANCELLED` |
+
+Unrecognized states appear under Other states. The cards show Task ID, state
+and update time. The list deliberately excludes the private Task goal.
+New Ticket opens the existing queue form. A durable request receipt stays in
+view even before a Task record appears. The project-scoped Task detail retains
+the existing cancellation, resume and review controls. The first slice uses
+these operations with no mutable Backlog, arbitrary drops, or fabricated Role
+and model values.
+
+## Remaining decisions
+
+Each reference is an ID in the linked screen pass. These questions apply when
+the corresponding features enter scope.
 
 | Area | Decision | Screen questions |
 | --- | --- | --- |
-| Board and Task state | Which Product states map to each column, and which operator transitions should be available? What should the initial/edit status controls do? | [Shell](app-shell.md) S3, [Board](tab-board.md) B1, [Ticket create](modal-ticket-create.md) U2 |
-| Ticket identity and Backlog | Does New Ticket create a separately editable Backlog draft or submit a Task to the queue? Does the card and detail use the existing goal or separate title and description? | [Shell](app-shell.md) S5, [Board](tab-board.md) B2 and B5, [Ticket create](modal-ticket-create.md) U1, [Ticket detail](modal-ticket-detail.md) U5 |
+| Additional Task transitions | Should the Product expose additional explicit operator transitions or editable initial state? | [Shell](app-shell.md) S3, [Board](tab-board.md) B1, [Ticket create](modal-ticket-create.md) U2 |
+| Board titles and Backlog | Should Tasks have a separate display title and should the Product support separately editable Backlog drafts? | [Shell](app-shell.md) S5, [Board](tab-board.md) B2 and B5, [Ticket create](modal-ticket-create.md) U1, [Ticket detail](modal-ticket-detail.md) U5 |
 | Roles and model badges | Which Roles appear, and does a ticket group by assigned Role or current executing Role? What does toggling a Role change? What should the model badge show before an actual invocation? | [Shell](app-shell.md) S1, S3 and S4, [Board](tab-board.md) B3 and B4 |
 | Shell status | What does the green dot beside the operator name represent? | [Shell](app-shell.md) S2 |
 | Pause and stop | What Task state should Pause or Stop leave, and what execution does Resume continue? | [Ticket detail](modal-ticket-detail.md) U1 and U2 |

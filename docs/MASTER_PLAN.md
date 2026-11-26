@@ -6592,3 +6592,12 @@ of the owner-authored dashboard. The [implementation handoff](ui-spec/IMPLEMENTA
 records the delivery order and open owner decisions. Coverage checks found all
 158 scanned IDs in their extraction tables, including the approval IDs grouped
 under the shell by the scanner. This checkpoint changes documentation only.
+
+
+## 379. Product dashboard shell and Status Board (2026-11-26)
+
+The Product shell and [Status Board](ui-spec/IMPLEMENTATION.md) now render the
+existing bounded Task page, with honest state groups, search, paging, and the
+original Task detail and queue actions. Frontend-only; the list still omits
+Task goals. Checked both themes, narrow keyboard navigation, page states,
+actual reads and exact queue retry through headless Chrome.

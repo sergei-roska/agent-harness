@@ -2,7 +2,7 @@
 
 The screen passes document the Product UI rebuild as of 2026-11-26. The owner's prototype in
 [`artifacts/dashboard`](../../artifacts/dashboard) replaces the current Product UI as the
-requirement for the Product interface. The shipped UI still uses the existing shell. Open the prototype with any static file server
+requirement for the Product interface. The shipped Product shell and Status Board use this layout. Open the prototype with any static file server
 (`python3 -m http.server --directory artifacts/dashboard 8732`, then `/index.html`).
 
 ## The one rule

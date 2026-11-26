@@ -77,17 +77,12 @@ def test_ui_exposes_product_mode_without_falling_back_to_fixture_data() -> None:
     ]
     assert "Task, cancellation and resume requests can be queued." in overview
     assert "Current Task records are read-only" in overview
-    assert "Task, cancellation and resume requests can be queued from Tasks" in overview
-    assert "Runtime and provider controls are unavailable" in overview
+    assert "Task, cancellation and resume requests can be queued from Board" in overview
+    assert "Runtime start and stop controls are unavailable" in overview
     assert "Eligible Tasks can be reviewed after opening the current report" in overview
     assert "rejection closes the Task as failed" in overview
     assert "Task actions, Runtime controls" not in overview
-    product_notice = (
-        "setNotice('Connected. Task, cancellation and resume requests can be queued; "
-        "Runtime and provider controls are unavailable. Eligible Tasks can be reviewed "
-        "after opening the current report; rejection closes the Task as failed.'"
-    )
-    assert script.count(product_notice) == 2
+    assert script.count("setNotice('Connected to the Product Control Plane.', 'connected')") == 2
 
 
 def test_product_runtime_navigation_is_separate_and_never_uses_fixture_status() -> None:
@@ -806,11 +801,6 @@ def test_product_detail_leads_with_goal_and_criteria_before_secondary_ids() -> N
         "SHA-256 metadata",
     ):
         assert implementation_label not in detail
-    assert (
-        "Connected. Task, cancellation and resume requests can be queued; Runtime and "
-        "provider controls are unavailable. Eligible Tasks can be reviewed after opening the "
-        "current report; rejection closes the Task as failed." in script
-    )
 
 
 def test_product_task_page_replaces_content_on_initial_load_and_repeat_refresh() -> None:
@@ -829,7 +819,7 @@ def test_product_task_page_replaces_content_on_initial_load_and_repeat_refresh()
     ]
     assert render.startswith("function renderProductTasks() {\n    app.replaceChildren();")
     assert "renderKeepingFocus(app, () => renderProductTasks());" in load
-    assert load.count("renderKeepingFocus(app, () => renderProductTasks());") == 2
+    assert "renderKeepingFocus(app, renderProductTasks);" in load
     assert "state.productListInFlight === flightKey" in load
 
 
@@ -1266,7 +1256,7 @@ def test_product_task_submission_is_bound_to_selected_revision_and_queue_only() 
     assert "request is queued for Runtime" in panel
     assert "may not appear in Tasks until a Task record is created" in panel
     assert "state.mode === 'product'" in script
-    assert "if (!project) return null;" in panel
+    assert "if (!project || !state.productAuthoringOpen) return null;" in panel
 
 
 def test_product_submission_persists_identity_before_post_and_retries_exact_body() -> None:
@@ -1402,24 +1392,12 @@ def test_late_product_submission_receipt_notice_respects_current_view() -> None:
     assert "Request receipt confirmed for ' + label" not in send
 
 
-def test_product_connection_notice_names_available_and_unavailable_actions() -> None:
+def test_product_connection_notice_reports_the_confirmed_data_source() -> None:
     with TestClient(app) as client:
         script = client.get("/ui/app.js").text
 
-    assert (
-        "Connected. Task, cancellation and resume requests can be queued; Runtime and "
-        "provider controls are unavailable. Eligible Tasks can be reviewed after opening the "
-        "current report; rejection closes the Task as failed." in script
-    )
-    assert (
-        "Project details and current Tasks are read-only. Task, cancellation and resume requests "
-        "can be queued; Runtime and provider controls are unavailable. Eligible Tasks can be "
-        "reviewed after opening the current report; rejection closes the Task as failed." in script
-    )
-    assert (
-        "Task states and Run details are read-only. Cancellation and resume requests can be "
-        "queued from Task details" in script
-    )
+    assert "setNotice('Connected to the Product Control Plane.', 'connected')" in script
+    assert "Runtime start and stop controls are unavailable" in script
 
 
 def test_product_cancellation_requires_matched_known_nonterminal_task_detail() -> None:
