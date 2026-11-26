@@ -736,6 +736,15 @@ def test_product_artifact_metadata_shows_identity_and_links_to_verified_attachme
     assert "innerHTML" not in detail
 
 
+def test_product_detail_serves_reviewer_verdicts() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "Reviewer/Tester verdicts" in script
+    assert "REVIEWER_ROLE_REPORT" in script
+    assert "REVIEWER_INVALID_REPORT" in script
+
+
 def test_product_artifact_metadata_fails_closed_for_invalid_ambiguous_and_oversized_entries() -> (
     None
 ):
