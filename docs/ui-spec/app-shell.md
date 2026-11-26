@@ -22,19 +22,20 @@ The frame is declared in `index.html` outside the tab and modal fragments. The i
 | 14 | `btn-open-new-ticket` | `artifacts/dashboard/index.html:42` | `artifacts/dashboard/js/modals/ticket-modal.js:613`, `artifacts/dashboard/js/modals/ticket-modal.js:631` |
 | 15 | `.header-title` | `artifacts/dashboard/index.html:55` | None |
 | 16 | `btn-menu-toggle` | `artifacts/dashboard/index.html:54` | `artifacts/dashboard/js/layout/sidebar.js:61` |
-| 17 | `.tab-btn` (Board) | `artifacts/dashboard/index.html:70` | `artifacts/dashboard/js/layout/header.js:3` |
-| 18 | `.tab-btn` (Pipelines) | `artifacts/dashboard/index.html:71` | `artifacts/dashboard/js/layout/header.js:3` |
-| 19 | `.tab-btn` (Monitor) | `artifacts/dashboard/index.html:72` | `artifacts/dashboard/js/layout/header.js:3` |
-| 20 | `.tab-btn` (Decisions & Escalations) | `artifacts/dashboard/index.html:73` | `artifacts/dashboard/js/layout/header.js:3` |
-| 21 | `.tab-btn` (Docs) | `artifacts/dashboard/index.html:74` | `artifacts/dashboard/js/layout/header.js:3` |
-| 22 | `.tab-btn` (Connections & Models) | `artifacts/dashboard/index.html:75` | `artifacts/dashboard/js/layout/header.js:3` |
-| 23 | `btn-open-battlepass` | `artifacts/dashboard/index.html:59` | `artifacts/dashboard/js/modals/battlepass.js:3` |
-| 24 | `btn-theme-toggle` | `artifacts/dashboard/index.html:63` | `artifacts/dashboard/js/theme.js:17` |
-| 25 | `theme-icon` | `artifacts/dashboard/index.html:64` | `artifacts/dashboard/js/theme.js:5` |
-| 26 | `[data-close]` | `artifacts/dashboard/index.html:271` | `artifacts/dashboard/js/app.js:15` |
+| 17 | `.nav-tabs` | `artifacts/dashboard/index.html:69` | None |
+| 18 | `.tab-btn` (Board) | `artifacts/dashboard/index.html:70` | `artifacts/dashboard/js/layout/header.js:3` |
+| 19 | `.tab-btn` (Pipelines) | `artifacts/dashboard/index.html:71` | `artifacts/dashboard/js/layout/header.js:3` |
+| 20 | `.tab-btn` (Monitor) | `artifacts/dashboard/index.html:72` | `artifacts/dashboard/js/layout/header.js:3` |
+| 21 | `.tab-btn` (Decisions & Escalations) | `artifacts/dashboard/index.html:73` | `artifacts/dashboard/js/layout/header.js:3` |
+| 22 | `.tab-btn` (Docs) | `artifacts/dashboard/index.html:74` | `artifacts/dashboard/js/layout/header.js:3` |
+| 23 | `.tab-btn` (Connections & Models) | `artifacts/dashboard/index.html:75` | `artifacts/dashboard/js/layout/header.js:3` |
+| 24 | `btn-open-battlepass` | `artifacts/dashboard/index.html:59` | `artifacts/dashboard/js/modals/battlepass.js:3` |
+| 25 | `btn-theme-toggle` | `artifacts/dashboard/index.html:63` | `artifacts/dashboard/js/theme.js:17` |
+| 26 | `theme-icon` | `artifacts/dashboard/index.html:64` | `artifacts/dashboard/js/theme.js:5` |
+| 27 | `[data-close]` | `artifacts/dashboard/index.html:271` | `artifacts/dashboard/js/app.js:15` |
 
-Controls in this screen: **26** (11 IDs and 15 selector rows).
-Of those, never touched by a script: **5**.
+Controls in this screen: **27** (11 IDs and 16 selector rows).
+Of those, never touched by a script: **6**.
 
 ## Extraction
 
@@ -58,6 +59,7 @@ Backend paths below are relative to `/api/v1/product`. Frame navigation and loca
 | `btn-open-new-ticket` | Click New Ticket or plus | Opens the create form, clears edit and attachment state, resets the form, hides View Details and disables Create Ticket initially. Defaults to Developer, Backlog and Normal. The modal's submit later assigns a random ID and prepends a ticket in memory. `artifacts/dashboard/index.html:42`, `artifacts/dashboard/js/modals/ticket-modal.js:631`, `artifacts/dashboard/js/modals/ticket-modal.js:417`, `artifacts/dashboard/js/modals/ticket-modal.js:438`, `artifacts/dashboard/js/modals/ticket-modal.js:705` | Open the create form locally. `POST /projects/{project_id}/tasks` queues a Product Task. gap: new Backlog draft and editable ticket fields outside the submission contract. |  |
 | `.header-title` | Render | no handler. Displays `Workspace` in the header alongside the drawer menu. `artifacts/dashboard/index.html:53` | Client-side title. |  |
 | `btn-menu-toggle` | Click menu icon | Visible at 1023px or less. Opens the sidebar and activates the overlay. `artifacts/dashboard/index.html:54`, `artifacts/dashboard/css/responsive.css:11`, `artifacts/dashboard/css/responsive.css:15`, `artifacts/dashboard/css/responsive.css:90`, `artifacts/dashboard/js/layout/sidebar.js:72`, `artifacts/dashboard/js/layout/sidebar.js:82` | Client-side drawer opening. |  |
+| `.nav-tabs` | Header render or horizontal scroll | no handler. At widths of 1023px or less, the six tabs sit in a full-width second header row. The strip scrolls horizontally to reveal offscreen tabs, with a hidden scrollbar and a single row of buttons that keep their labels on one line. `artifacts/dashboard/index.html:69`, `artifacts/dashboard/css/responsive.css:15`, `artifacts/dashboard/css/responsive.css:117`, `artifacts/dashboard/css/responsive.css:125`, `artifacts/dashboard/css/responsive.css:180`, `artifacts/dashboard/css/responsive.css:194`, `artifacts/dashboard/css/responsive.css:198` | Client-side responsive navigation. |  |
 | `.tab-btn` (Board) | Click Board | Clears active classes from all tab buttons and panes, marks this button and its target pane active, and records the target in `state.activeTab`. Opens the Board pane. Initially active in the markup and `state.activeTab`. `artifacts/dashboard/index.html:70`, `artifacts/dashboard/js/layout/header.js:3`, `artifacts/dashboard/css/layout/header.css:95`, `artifacts/dashboard/js/state.js:51` | Switch panes locally. `GET /projects/{project_id}/tasks` supplies Board data. |  |
 | `.tab-btn` (Pipelines) | Click Pipelines | Clears active classes from all tab buttons and panes, marks this button and its target pane active, and records the target in `state.activeTab`. Opens the Pipelines pane. `artifacts/dashboard/index.html:71`, `artifacts/dashboard/js/layout/header.js:3`, `artifacts/dashboard/css/layout/header.css:95` | Switch panes locally. gap: Product pipeline data. |  |
 | `.tab-btn` (Monitor) | Click Monitor | Clears active classes from all tab buttons and panes, marks this button and its target pane active, and records the target in `state.activeTab`. Opens the Monitor pane. `artifacts/dashboard/index.html:72`, `artifacts/dashboard/js/layout/header.js:3`, `artifacts/dashboard/css/layout/header.css:95` | Switch panes locally. `GET /runtime/status` supplies recorded Runtime state. gap: Product Monitor log feed. |  |
