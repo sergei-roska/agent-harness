@@ -34,9 +34,7 @@ def main() -> int:
             "operation": args.operation,
             "target_generation": args.target_generation,
             "requested_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "deadline": (now + timedelta(minutes=args.deadline_min)).strftime(
-                "%Y-%m-%dT%H:%M:%SZ"
-            ),
+            "deadline": (now + timedelta(minutes=args.deadline_min)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
     }
     out = Path(args.out)
