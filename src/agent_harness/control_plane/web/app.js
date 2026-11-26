@@ -1970,8 +1970,7 @@
         if (artifact.download_allowed) {
           const link = el('a', {
             className: 'button',
-            href: '/api/v1/product/projects/' + encodeURIComponent(task.project_id) +
-              '/tasks/' + encodeURIComponent(task.task_id) + '/artifacts/' + encodeURIComponent(artifact.artifact_id),
+            href: productArtifactDownloadUrl(task, artifact),
             target: '_blank',
             rel: 'noopener noreferrer',
             text: 'Download verified bytes',
@@ -1991,11 +1990,144 @@
       artifacts.append(el('p', { className: 'help', text: 'No Task-declared artifact metadata is available.' }));
     }
     target.append(card('Declared artifact metadata', 'Byte check on download', artifacts));
+    const verdicts = renderProductReviewerVerdicts(task, detail.artifacts);
+    if (verdicts) target.append(verdicts);
     if (reportPanel) target.append(reportPanel);
     if (reviewDecisionPanel) target.append(reviewDecisionPanel);
     if (cancellationPanel) target.append(cancellationPanel);
     if (resumePanel) target.append(resumePanel);
     target.append(el('p', { className: 'inline-message subtle', role: 'note', text: 'Task state is read-only. Cancellation and resume receipts report request handling only, not Task outcomes. Runtime and provider actions are unavailable. Review decisions require opening the current report; rejection closes the Task as failed.' }));
+  }
+
+  function productArtifactDownloadUrl(task, artifact) {
+    return '/api/v1/product/projects/' + encodeURIComponent(task.project_id) +
+      '/tasks/' + encodeURIComponent(task.task_id) + '/artifacts/' + encodeURIComponent(artifact.artifact_id);
+  }
+
+  function renderProductReviewerVerdicts(task, artifacts) {
+    const entries = artifacts.flatMap(artifact => {
+      if (!artifact.download_allowed) return [];
+      const match = /^artifact\.reviewer_(report|diagnostic)\.(.+)$/.exec(artifact.artifact_id);
+      if (!match) return [];
+      const round = /^[1-9]\d*$/.test(match[2]) ? Number(match[2]) : NaN;
+      return [{ artifact, diagnostic: match[1] === 'diagnostic', round: Number.isSafeInteger(round) ? round : Infinity }];
+    }).sort((left, right) => left.round - right.round);
+    if (!entries.length) return null;
+
+    const body = el('div', { className: 'fact-list' });
+    entries.forEach(({ artifact, diagnostic, round }) => {
+      const label = diagnostic ? 'Invalid report diagnostic' : 'Reviewer report';
+      const title = Number.isFinite(round) ? 'Round ' + round + ' - ' + label : artifact.artifact_id;
+      const result = el('div', { className: 'fact-list' });
+      const status = el('p', { className: 'help', role: 'status' });
+      const show = keyed(button('Show verdict', async () => {
+        if (show.getAttribute('aria-disabled') === 'true') return;
+        show.setAttribute('aria-disabled', 'true');
+        status.textContent = 'Loading verdict...';
+        result.replaceChildren();
+        try {
+          const report = await readProductReviewerArtifact(task, artifact);
+          result.append(renderProductReviewerDocument(report, diagnostic));
+          status.textContent = diagnostic ? 'Diagnostic loaded.' : 'Verdict loaded.';
+        } catch (error) {
+          status.textContent = '';
+          result.append(el('p', { className: 'inline-message error', role: 'alert', text: error.message }));
+        } finally {
+          show.removeAttribute('aria-disabled');
+        }
+      }), 'product-reviewer-verdict:' + artifact.artifact_id + ':' + artifact.run_id);
+      show.setAttribute('aria-label', 'Show verdict for ' + title);
+      body.append(el('article', { className: 'task-row' }, [
+        el('h3', { text: title }), show, status, result,
+      ]));
+    });
+    return card('Reviewer/Tester verdicts', 'Review rounds', body);
+  }
+
+  async function readProductReviewerArtifact(task, artifact) {
+    const limit = Math.min(artifact.byte_count, 1_048_576);
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), requestTimeout);
+    try {
+      const response = await fetch(productArtifactDownloadUrl(task, artifact), {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error('The verdict download returned HTTP ' + response.status + '.');
+      const tooLarge = 'The verdict download exceeds the recorded size or 1 MiB.';
+      if (Number(response.headers.get('Content-Length')) > limit) throw new Error(tooLarge);
+      if (!response.body) throw new Error('The verdict download has no response body.');
+
+      const reader = response.body.getReader();
+      const bytes = new Uint8Array(limit);
+      let size = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value.byteLength > limit - size) throw new Error(tooLarge);
+        bytes.set(value, size);
+        size += value.byteLength;
+      }
+      try {
+        return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size)));
+      } catch (error) {
+        throw new Error('The verdict download is not valid JSON.');
+      }
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error('The verdict download timed out.');
+      throw error;
+    } finally {
+      window.clearTimeout(timeout);
+      controller.abort();
+    }
+  }
+
+  function renderProductReviewerDocument(report, diagnostic) {
+    const kind = diagnostic ? 'REVIEWER_INVALID_REPORT' : 'REVIEWER_ROLE_REPORT';
+    if (!isPlainProductObject(report) || report.document_kind !== kind) {
+      throw new Error('The verdict download has an unexpected document kind.');
+    }
+    const invalid = 'The verdict document has invalid fields.';
+    if (!Number.isSafeInteger(report.round_number) || report.round_number < 1) throw new Error(invalid);
+
+    const facts = el('div', { className: 'fact-list' });
+    const fact = (label, value) => el('div', { className: 'fact-row' }, [
+      el('strong', { text: label }), el('span', { text: value }),
+    ]);
+    facts.append(fact('Round', report.round_number));
+    if (diagnostic) {
+      if (![report.reason, report.detail, report.output_excerpt].every(value => typeof value === 'string')) {
+        throw new Error(invalid);
+      }
+      facts.append(fact('Reason', report.reason), fact('Detail', report.detail),
+        el('h4', { text: 'Output excerpt' }),
+        el('pre', { className: 'result-text' }, [el('code', { text: report.output_excerpt })]));
+      return facts;
+    }
+
+    if (!['APPROVE', 'REJECT'].includes(report.verdict)) throw new Error(invalid);
+    facts.append(el('div', { className: 'fact-row' }, [
+      el('span', { text: 'Verdict' }), el('strong', { text: report.verdict }),
+    ]));
+    const sections = [
+      ['Findings', report.findings, [['severity', 'Severity'], ['criterion', 'Criterion'], ['reason', 'Reason'], ['evidence', 'Evidence']]],
+      ['Checks reviewed', report.checks_reviewed],
+      ['Criterion evidence', report.criterion_evidence, [['criterion', 'Criterion'], ['evidence', 'Evidence']]],
+      ['Limits', report.limits],
+    ];
+    sections.forEach(([label, entries, fields]) => {
+      if (!Array.isArray(entries)) throw new Error(invalid);
+      const items = entries.map(entry => {
+        if (!fields && typeof entry === 'string') return el('li', { text: entry });
+        if (!fields || !isPlainProductObject(entry) || fields.some(([key]) => typeof entry[key] !== 'string')) {
+          throw new Error(invalid);
+        }
+        return el('li', {}, fields.map(([key, name]) => fact(name, entry[key])));
+      });
+      facts.append(el('h4', { text: label }), items.length ?
+        el('ul', {}, items) : el('p', { className: 'help', text: 'None recorded.' }));
+    });
+    return facts;
   }
 
   const productReviewTargetKeys = ['artifact_id', 'byte_count', 'media_type', 'run_id', 'sha256'];
