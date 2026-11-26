@@ -550,6 +550,18 @@ def _capture_identity(path: Path, *, directory: bool, digest: bool = False) -> P
         os.close(fd)
 
 
+def capture_executable_identity(path: Path, runtime_uid: int) -> PhysicalIdentity:
+    """Capture one capsule executable; the single rule for what capsule capture accepts.
+
+    The path must be canonical and free of symlinks, name a regular file with link count 1 and
+    safe execute permissions, and be owned by root or the runtime UID.
+    """
+    physical = _capture_identity(path, directory=False, digest=True)
+    if physical.owner_uid not in (0, runtime_uid):
+        raise ValueError("executable owner is neither root nor the runtime UID")
+    return physical
+
+
 def _verify_identity(expected: PhysicalIdentity, *, digest: bool = False) -> None:
     actual = _capture_identity(
         Path(expected.path), directory=expected.kind == "directory", digest=digest
@@ -615,9 +627,7 @@ def capture_recovery_capsule(
     }
     executable_records: dict[str, ExecutableIdentity] = {}
     for name, path in binaries.items():
-        physical = _capture_identity(path, directory=False, digest=True)
-        if physical.owner_uid not in (0, runtime_uid):
-            raise ValueError("executable owner is neither root nor the runtime UID")
+        physical = capture_executable_identity(path, runtime_uid)
         executable_records[name] = ExecutableIdentity(
             physical=physical, sha256=physical.sha256 or ""
         )
@@ -697,9 +707,7 @@ def capture_recovery_capsule_v2(
         scope=scope,
         client=client,
     )
-    busctl_physical = _capture_identity(busctl_executable, directory=False, digest=True)
-    if busctl_physical.owner_uid not in (0, v1.runtime_uid):
-        raise ValueError("executable owner is neither root nor the runtime UID")
+    busctl_physical = capture_executable_identity(busctl_executable, v1.runtime_uid)
     busctl = NamedBusctlExecutable(
         name="busctl",
         identity=ExecutableIdentity(physical=busctl_physical, sha256=busctl_physical.sha256 or ""),

@@ -702,6 +702,27 @@ def _read_provider_runtime_file(
             os.close(root_descriptor)
 
 
+def parse_provider_runtime_payload(payload: bytes) -> ProductProviderRuntimeSettings:
+    """Parse and validate provider-runtime configuration bytes exactly as the loader does."""
+    try:
+        raw = json.loads(
+            payload.decode("utf-8", errors="strict"),
+            object_pairs_hook=_pairs_without_duplicates,
+            parse_constant=_reject_json_constant,
+        )
+        return _configuration_settings(raw)
+    except (
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+        RecursionError,
+        TypeError,
+        ValueError,
+    ) as error:
+        raise ProductProviderRuntimeConfigurationError(
+            "configuration content is invalid"
+        ) from error
+
+
 class ProductProviderRuntimeConfigurationLoader:
     """Reads the optional provider settings without creating or repairing the file."""
 
@@ -716,25 +737,8 @@ class ProductProviderRuntimeConfigurationLoader:
         if result is None:
             return ProductProviderRuntimeObservation(None, None, None)
         payload, identity = result
-        try:
-            raw = json.loads(
-                payload.decode("utf-8", errors="strict"),
-                object_pairs_hook=_pairs_without_duplicates,
-                parse_constant=_reject_json_constant,
-            )
-            settings = _configuration_settings(raw)
-        except (
-            UnicodeDecodeError,
-            json.JSONDecodeError,
-            RecursionError,
-            TypeError,
-            ValueError,
-        ) as error:
-            raise ProductProviderRuntimeConfigurationError(
-                "configuration content is invalid"
-            ) from error
         return ProductProviderRuntimeObservation(
-            settings=settings,
+            settings=parse_provider_runtime_payload(payload),
             digest=hashlib.sha256(payload).hexdigest(),
             file_identity=identity,
         )
