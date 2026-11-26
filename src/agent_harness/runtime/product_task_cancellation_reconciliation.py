@@ -18,6 +18,7 @@ from agent_harness.state import (
 )
 
 _ID = TypeAdapter(OpaqueId)
+_TERMINAL_TASK_STATES = frozenset({"COMPLETED", "FAILED", "CANCELLED"})
 
 if TYPE_CHECKING:
     from agent_harness.core.product_runner import ProductTaskCancellationResult
@@ -88,6 +89,7 @@ class ProductTaskCancellationReconciler:
         self._cursor: ProductTaskCancellationProjectPageCursor | None = None
         self._page_cursor: ProductTaskCancellationProjectPageCursor | None = None
         self._buffer: deque[StoredProductTaskCancellation] = deque()
+        self._terminal_sequences: set[int] = set()
 
     async def reconcile_one(self) -> ProductTaskCancellationDeliveryOutcome:
         """Scan bounded pages and perform at most one mutating Task cancellation action."""
@@ -120,33 +122,36 @@ class ProductTaskCancellationReconciler:
                 request = self._buffer.popleft()
                 inspected += 1
                 self._advance_after_inspection()
-                key = TaskKey(
-                    project_id=self._project_id,
-                    task_id=request.request.task_id,
-                )
-                result = await self._runner.cancel_task(
-                    request,
-                    key,
-                    self._cancellation_store,
-                    owner_generation=self._owner_generation,
-                )
-                if result.status == "UNCHANGED":
-                    if not self._buffer and self._cursor is None and self._page_cursor is None:
-                        return ProductTaskCancellationDeliveryOutcome(
-                            status="IDLE", project_id=self._project_id
-                        )
-                    continue
-                if result.status == "DEFERRED":
-                    return self._outcome("DEFERRED", request, result.task_state, result.detail)
-                if result.status == "RECOVERY_PARKED":
-                    return self._outcome(
-                        "RECOVERY_PARKED", request, result.task_state, result.detail
+                sequence = request.receipt.sequence
+                if sequence not in self._terminal_sequences:
+                    key = TaskKey(
+                        project_id=self._project_id,
+                        task_id=request.request.task_id,
                     )
-                if result.status == "CLOSED":
-                    return self._outcome("CLOSED", request, result.task_state, result.detail)
-                raise ProductTaskCancellationReconciliationError(
-                    "ProductRunner returned an invalid cancellation status"
-                )
+                    result = await self._runner.cancel_task(
+                        request,
+                        key,
+                        self._cancellation_store,
+                        owner_generation=self._owner_generation,
+                    )
+                    if result.status == "DEFERRED":
+                        return self._outcome("DEFERRED", request, result.task_state, result.detail)
+                    if result.status == "RECOVERY_PARKED":
+                        return self._outcome(
+                            "RECOVERY_PARKED", request, result.task_state, result.detail
+                        )
+                    if result.status == "CLOSED":
+                        return self._outcome("CLOSED", request, result.task_state, result.detail)
+                    if result.status != "UNCHANGED":
+                        raise ProductTaskCancellationReconciliationError(
+                            "ProductRunner returned an invalid cancellation status"
+                        )
+                    if result.task_state in _TERMINAL_TASK_STATES:
+                        self._terminal_sequences.add(sequence)
+                if not self._buffer and self._cursor is None and self._page_cursor is None:
+                    return ProductTaskCancellationDeliveryOutcome(
+                        status="IDLE", project_id=self._project_id
+                    )
 
             if self._buffer or self._cursor is not None or self._page_cursor is not None:
                 return ProductTaskCancellationDeliveryOutcome(

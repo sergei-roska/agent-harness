@@ -342,6 +342,8 @@ class _QueueRunner:
         self.request_ids.append(request_id)
         if request_id == "cancel.first":
             return ProductTaskCancellationResult(status="UNCHANGED", task_state="RECOVERING")
+        if request_id == "cancel.terminal":
+            return ProductTaskCancellationResult(status="UNCHANGED", task_state="CANCELLED")
         return ProductTaskCancellationResult(status="CLOSED", task_state="CANCELLED")
 
 
@@ -366,6 +368,22 @@ async def test_project_queue_preserves_uninspected_page_rows_after_mutation(
     assert first.status == "CLOSED" and first.request_id == "cancel.second"
     assert second.status == "CLOSED" and second.request_id == "cancel.third"
     assert runner.request_ids == ["cancel.first", "cancel.second", "cancel.third"]
+
+
+async def test_project_queue_remembers_unchanged_terminal_cancellation(tmp_path: Path) -> None:
+    store = cancellation_store(tmp_path / "cancellations.sqlite")
+    register_cancellation(store, "task.terminal", "cancel.terminal")
+    runner = _QueueRunner()
+    reconciler = ProductTaskCancellationReconciler(
+        project_id=PROJECT,
+        cancellation_store=store,
+        runner=runner,
+        owner_generation=7,
+    )
+
+    assert (await reconciler.reconcile_one()).status == "IDLE"
+    assert (await reconciler.reconcile_one()).status == "IDLE"
+    assert runner.request_ids == ["cancel.terminal"]
 
 
 async def test_owner_completes_coordinated_project_sweep_after_early_mutation(
