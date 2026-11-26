@@ -92,6 +92,7 @@ _OPERATIONS = (
     "product-profile-read",
     "product-profile-enable",
     "product-provider-settings-save",
+    "product-provider-settings-read",
     "product-provider-policy-add",
     "product-agent-save",
     "product-preparation-status",
@@ -782,6 +783,7 @@ def main(argv: list[str] | None = None) -> int:
         inspect_operation = operation in ("runtime-inspect", "product-runtime-inspect")
         no_input_operation = inspect_operation or operation in (
             "product-runtime-provision",
+            "product-provider-settings-read",
             "product-manifest-read",
         )
         if (no_input_operation and input_paths) or (
@@ -828,6 +830,13 @@ def main(argv: list[str] | None = None) -> int:
             assert request is not None
             product_service = ProductRepositoryService(Path(args.state_root), args.runtime_id)
             status, data, exit_code = _product_catalog_data_for(operation, product_service, request)
+        elif operation == "product-provider-settings-read":
+            product_service = ProductRepositoryService(Path(args.state_root), args.runtime_id)
+            settings = product_service.read_provider_settings()
+            if settings is None:
+                status, data, exit_code = "NOT_FOUND", None, 3
+            else:
+                status, data, exit_code = "OK", settings, 0
         elif operation == "product-manifest-read":
             product_service = ProductRepositoryService(Path(args.state_root), args.runtime_id)
             manifest = product_service.get_manifest()

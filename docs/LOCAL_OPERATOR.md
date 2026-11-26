@@ -38,6 +38,7 @@ uv run --locked python -I -m agent_harness.control_plane.operator --state-root /
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-profile-stage --input profile.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-profile-read --input profile-read.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-provider-settings-save --input provider-settings.json
+uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-provider-settings-read
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-provider-policy-add --input policy-add.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-profile-enable --input profile-enable.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-agent-save --input agent.json
@@ -170,8 +171,8 @@ manifest, or make the Product root start-ready.
 
 ### Provider settings, Developer policies, Agents and Profile enable
 
-These commands replace the one-off helpers a first live setup needed. Each takes one
-request file and prints one JSON envelope; they never call a provider.
+These commands replace the one-off helpers a first live setup needed. They print one
+JSON envelope and never call a provider.
 
 `product-provider-settings-save` creates `product-provider-runtime.json` (mode 0600,
 atomic no-replace). The request is `{"settings": {...}}` with the same settings object
@@ -179,6 +180,9 @@ the file format holds (`codex_binary`, `profiles_root`, `path`, `busctl_binary`,
 `scope`, `client_limits`, optional `developer_policies`); the command adds the format
 and provider identity. An exact retry returns `unchanged`; different existing settings
 are refused (exit 4) and never replaced.
+
+`product-provider-settings-read` takes no input file and returns the exact settings file's
+`settings_sha256` and each Developer policy's Project ID, snapshot ID, and `sha256`.
 
 `product-provider-policy-add` appends one Developer policy. The request is
 `{"policy": {...}, "expected_settings_sha256": "<digest>"}` where the digest is the
