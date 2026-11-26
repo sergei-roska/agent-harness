@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import stat
 import subprocess
 import sys
 import time
@@ -40,6 +42,10 @@ _FINAL_READ_SECONDS = 0.5
 _POLL_SECONDS = 0.05
 _MAX_CHILD_CANDIDATES = 16
 _ID = TypeAdapter(OpaqueId)
+_CHILD_LOG_DIRECTORY = "child-logs"
+_CHILD_LOG_TAIL_BYTES = 16_384
+_CHILD_LOG_TAIL_LINES = 10
+_CHILD_LOG_LINE_CHARS = 300
 
 
 def _is_live_composition(composition: object | None) -> bool:
@@ -89,6 +95,7 @@ class ProductRuntimeProcessInspection(ContractModel):
     command: RuntimeCommandRecord | None
     process: ProcessObservation | None
     lock_status: LockStatus
+    child_log_path: str | None = None
 
 
 class ProductRuntimeProcessCommandResult(ContractModel):
@@ -100,6 +107,9 @@ class ProductRuntimeProcessCommandResult(ContractModel):
     wait_status: WaitStatus
     spawned_candidate: bool
     child_exit_code: int | None = None
+    child_log_path: str | None = None
+    child_start_exit_code: int | None = None
+    child_diagnostic_tail: list[str] | None = None
 
 
 @dataclass
@@ -200,21 +210,37 @@ class ProductRuntimeProcessController:
             record = inspection.command
             if record is not None and record.outcome != "PENDING":
                 if self._start_succeeded(valid, inspection):
-                    return self._command_result(registration, inspection, "RESOLVED", spawned)
+                    return self._with_child(
+                        self._command_result(registration, inspection, "RESOLVED", spawned),
+                        valid.command_id,
+                        candidate,
+                    )
                 if record.outcome != "SUCCEEDED":
-                    return self._command_result(registration, inspection, "RESOLVED", spawned)
+                    return self._with_child(
+                        self._command_result(registration, inspection, "RESOLVED", spawned),
+                        valid.command_id,
+                        candidate,
+                    )
             if self._start_succeeded(valid, inspection):
-                return self._command_result(registration, inspection, "RESOLVED", spawned)
+                return self._with_child(
+                    self._command_result(registration, inspection, "RESOLVED", spawned),
+                    valid.command_id,
+                    candidate,
+                )
             if candidate is not None and candidate.poll() is not None:
                 self._reap(candidate)
             _sleep_bounded(command_end)
 
-        return self._result(
-            registration,
+        return self._with_child(
+            self._result(
+                registration,
+                valid.command_id,
+                "TIMED_OUT",
+                spawned,
+                end=time.monotonic() + _FINAL_READ_SECONDS,
+            ),
             valid.command_id,
-            "TIMED_OUT",
-            spawned,
-            end=time.monotonic() + _FINAL_READ_SECONDS,
+            candidate,
         )
 
     def stop(self, command: RuntimeCommand | object) -> ProductRuntimeProcessCommandResult:
@@ -285,6 +311,12 @@ class ProductRuntimeProcessController:
             if start_record is not None:
                 self._bind_owner_child(start_record, head, process)
         self._reap_children()
+        start = (
+            command
+            if command is not None and command.command.operation == "START"
+            else head.start_command
+        )
+        log_path = None if start is None else self._child_log_path(start.command.command_id)
         return ProductRuntimeProcessInspection(
             observed_at=datetime.now(UTC),
             status=(
@@ -296,6 +328,7 @@ class ProductRuntimeProcessController:
             command=command,
             process=process,
             lock_status=lock_status,
+            child_log_path=(str(log_path) if log_path is not None and log_path.is_file() else None),
         )
 
     def _validate_command(self, value: RuntimeCommand | object, operation: str) -> RuntimeCommand:
@@ -463,19 +496,80 @@ class ProductRuntimeProcessController:
             binding.execution_basis,
         ]
         _require_launch_budget(command_end)
-        child = subprocess.Popen(
-            argv,
-            shell=False,
-            close_fds=True,
-            start_new_session=True,
-            cwd=self._root,
-            env={},
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        log_fd = self._open_child_log(command.command_id)
+        try:
+            child = subprocess.Popen(
+                argv,
+                shell=False,
+                close_fds=True,
+                start_new_session=True,
+                cwd=self._root,
+                env={},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=log_fd,
+            )
+        finally:
+            os.close(log_fd)
         self._candidates.append(_Candidate(command.command_id, child))
         return child
+
+    def _child_log_path(self, command_id: str) -> Path:
+        return self._root / _CHILD_LOG_DIRECTORY / f"{command_id}.log"
+
+    def _open_child_log(self, command_id: str) -> int:
+        directory = self._root / _CHILD_LOG_DIRECTORY
+        try:
+            os.mkdir(directory, 0o700)
+        except FileExistsError:
+            pass
+        else:
+            os.chmod(directory, 0o700)
+        info = directory.lstat()
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o700
+        ):
+            raise OSError("child log directory metadata is unsafe")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC
+        fd = os.open(self._child_log_path(command_id), flags, 0o600)
+        try:
+            info = os.fstat(fd)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o600
+                or info.st_nlink != 1
+            ):
+                raise OSError("child log file metadata is unsafe")
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
+
+    def _with_child(
+        self,
+        result: ProductRuntimeProcessCommandResult,
+        command_id: str,
+        candidate: subprocess.Popen[bytes] | None,
+    ) -> ProductRuntimeProcessCommandResult:
+        if candidate is None:
+            return result
+        exit_code = candidate.poll()
+        log_path = self._child_log_path(command_id)
+        tail = (
+            _read_child_diagnostic_tail(log_path)
+            if exit_code is not None and exit_code != 0
+            else None
+        )
+        return result.model_copy(
+            update={
+                "child_log_path": str(log_path),
+                "child_start_exit_code": exit_code,
+                "child_diagnostic_tail": tail,
+            }
+        )
 
     def _can_launch(
         self,
@@ -708,6 +802,28 @@ class ProductRuntimeProcessController:
             return child.poll() is not None
         process = inspection.process
         return process is not None and process.status in ("ABSENT", "DIFFERENT_IDENTITY")
+
+
+def _read_child_diagnostic_tail(path: Path) -> list[str] | None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o600
+        ):
+            return None
+        offset = max(0, info.st_size - _CHILD_LOG_TAIL_BYTES)
+        handle.seek(offset)
+        data = handle.read(_CHILD_LOG_TAIL_BYTES)
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    if offset > 0:
+        lines = lines[1:]
+    return [line[:_CHILD_LOG_LINE_CHARS] for line in lines[-_CHILD_LOG_TAIL_LINES:]]
 
 
 def _identity_key(identity: RuntimeOwnerIdentity) -> tuple[str, int, str]:

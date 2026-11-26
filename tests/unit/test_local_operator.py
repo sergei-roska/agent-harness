@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import sqlite3
@@ -42,6 +43,7 @@ from agent_harness.core.workspace_files import WorkspaceFilePolicy
 from agent_harness.roles.developer import developer_role
 from agent_harness.runtime.empty_owner import EmptyOwnerCommandResult, EmptyOwnerInspection
 from agent_harness.runtime.local import LocalOwnerLock, ProcessObservation
+from agent_harness.runtime.product_control import ProductRuntimeCommandService
 from agent_harness.runtime.product_process_controller import ProductRuntimeProcessInspection
 from agent_harness.runtime.product_resources import (
     ProductManifestProject,
@@ -1861,6 +1863,63 @@ def test_product_operator_starts_and_stops_fixed_fake_owner_without_tasks(
     assert final_head.owner is not None and final_head.owner.execution_basis == "FIXED_FAKE_V1"
     for project_id in ("project.alpha", "project.beta"):
         assert resources.tasks.list_project_tasks(project_id, after=None, page_size=1).items == ()
+
+
+def test_product_start_child_startup_failure_reports_log_and_diagnostic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _valid_product_root(tmp_path)
+    LocalOwnerLock(root).acquire().close()
+    command_id = "command.operator.product.bad-binding"
+    request_path = tmp_path / "bad-binding-start.json"
+    request_path.write_text(
+        json.dumps(
+            {"command": encoded(command(command_id, "START", 0, runtime_id=PRODUCT_RUNTIME))}
+        ),
+        encoding="utf-8",
+    )
+    original_pin = ProductRuntimeCommandService.pin_launch_binding
+
+    def pin_with_wrong_resource_digest(
+        self: ProductRuntimeCommandService, *, start_command_id: str | None = None
+    ) -> Any:
+        binding = original_pin(self, start_command_id=start_command_id)
+        if start_command_id is None:
+            return binding
+        return dataclasses.replace(binding, resource_digest="0" * 64)
+
+    monkeypatch.setattr(
+        ProductRuntimeCommandService, "pin_launch_binding", pin_with_wrong_resource_digest
+    )
+
+    exit_code = operator.main(
+        [
+            "--state-root",
+            str(root),
+            "--runtime-id",
+            PRODUCT_RUNTIME,
+            "product-runtime-start",
+            "--input",
+            str(request_path),
+        ]
+    )
+    envelope = json.loads(capsys.readouterr().out)
+    data = envelope["data"]
+    log_path = root / "child-logs" / f"{command_id}.log"
+
+    assert exit_code == 6
+    assert envelope["status"] == "UNRESOLVED"
+    assert data["spawned_candidate"] is True
+    assert data["child_log_path"] == str(log_path)
+    assert data["child_start_exit_code"] == 2
+    assert log_path.stat().st_mode & 0o777 == 0o600
+    assert (root / "child-logs").stat().st_mode & 0o777 == 0o700
+    assert any(
+        line.startswith("ProductRuntimeStartupError: ") for line in data["child_diagnostic_tail"]
+    )
+    assert data["child_diagnostic_tail"][-1] == (
+        "Product Runtime child did not reach a verified STOPPED state"
+    )
 
 
 def test_product_inspection_projection_preserves_unknown_head() -> None:
