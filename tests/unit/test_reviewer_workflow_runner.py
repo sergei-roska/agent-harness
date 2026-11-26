@@ -16,6 +16,7 @@ from agent_harness.contracts.reviewer_artifacts import (
     ReviewerReportDocument,
     ReviewRequestDocument,
     decode_document,
+    parse_reviewer_output,
 )
 from agent_harness.core.reviewer_handoff import HandoffConflict, write_handoff
 from agent_harness.state import read_verified_artifact
@@ -23,6 +24,17 @@ from agent_harness.state import read_verified_artifact
 pytestmark = pytest.mark.filterwarnings("ignore")
 
 LIMITS = (3, 8, 10)
+
+
+def test_reviewer_output_ignores_only_unknown_top_level_fields() -> None:
+    finding = {"severity": "LOW", "criterion": "c1", "evidence": "diff", "reason": "details"}
+    message = {"verdict": "APPROVE", "round_number": 1, "findings": [finding]}
+    expected = parse_reviewer_output(json.dumps(message))
+    assert parse_reviewer_output(json.dumps({**message, "summary": "Looks good"})) == expected
+
+    finding["summary"] = "extra"
+    with pytest.raises(ValueError, match="the Reviewer output is not a valid report object"):
+        parse_reviewer_output(json.dumps(message))
 
 
 def stored(env: RunnerEnv, artifact_id: str) -> bytes:

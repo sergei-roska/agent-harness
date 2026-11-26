@@ -247,14 +247,19 @@ def decode_document[DocumentT: ContractModel](model: type[DocumentT], content: b
 
 
 def parse_reviewer_output(message: str) -> ReviewerOutput:
-    """Strictly parse the Reviewer's final message (one JSON object, nothing else)."""
+    """Parse one JSON object, ignoring unknown top-level fields."""
     if not isinstance(message, str):
         raise TypeError("message must be text")
     text = message.strip()
     if not text or len(text.encode("utf-8")) > MAX_DOCUMENT_BYTES:
         raise ValueError("the Reviewer output is empty or too large")
     try:
-        json.loads(text, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
+        data = json.loads(text, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
+        if isinstance(data, dict):
+            fields = {
+                key: value for key, value in data.items() if key in ReviewerOutput.model_fields
+            }
+            text = json.dumps(fields)
         output = ReviewerOutput.model_validate_json(text)
     except (ValidationError, ValueError, RecursionError) as error:
         raise ValueError("the Reviewer output is not a valid report object") from error
