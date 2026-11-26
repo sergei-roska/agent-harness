@@ -144,6 +144,15 @@ class LiveActionEntry(ContractModel):
         return self
 
 
+def invocation_plan_digest(plan: ProviderInvocationPlan) -> str:
+    """SHA-256 of the canonical plan JSON in UTF-8.
+
+    Plans can carry non-ASCII text (for example a Developer report quoted in a Reviewer request);
+    for ASCII plans the digest is byte-identical to the former ASCII encoding.
+    """
+    return hashlib.sha256(plan.model_dump_json().encode("utf-8")).hexdigest()
+
+
 def validate_response_actions(
     plan: ProviderInvocationPlan,
     actions: tuple[ActionRecord, ...],
@@ -484,6 +493,7 @@ class ProviderInvocationHistory(Protocol):
 
 
 __all__ = [
+    "invocation_plan_digest",
     "InvocationPhase",
     "InvocationActionJournal",
     "InvocationSessionBindingJournal",

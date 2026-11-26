@@ -634,3 +634,24 @@ def test_process_exit_before_and_after_actual_commit(
             assert (
                 connection.execute("SELECT receipt_digest FROM invocations").fetchone()[0] is None
             )
+
+
+def test_plan_digest_accepts_non_ascii_request_text(tmp_path: Path) -> None:
+    # A Reviewer request quotes the Developer report, which may be in Russian (live 2026-11-26).
+    from hashlib import sha256
+
+    from agent_harness.state.invocations import invocation_plan_digest
+
+    _, _, plan, _ = setup(tmp_path)
+    ascii_digest = sha256(plan.model_dump_json().encode("ascii")).hexdigest()
+    assert invocation_plan_digest(plan) == ascii_digest
+    quoted = plan.model_copy(
+        update={
+            "request": plan.request.model_copy(
+                update={"instructions": "\u041e\u0442\u0447\u0451\u0442 Developer"}
+            )
+        }
+    )
+    assert invocation_plan_digest(quoted) == (
+        sha256(quoted.model_dump_json().encode("utf-8")).hexdigest()
+    )

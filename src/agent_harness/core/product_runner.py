@@ -187,6 +187,7 @@ from agent_harness.state.invocations import (
     InvocationSessionBindingJournal,
     LiveActionEntry,
     ProviderInvocationRecord,
+    invocation_plan_digest,
 )
 from agent_harness.state.product_catalog import ProductCatalog
 from agent_harness.state.tasks import (
@@ -3059,7 +3060,7 @@ class ProductRunner(ReviewerWorkflowMixin):
                 async def execute_child(_port: Any) -> Any:
                     return await adapter.execute(request, snapshot, attempt, **keywords)
 
-                plan_digest = hashlib.sha256(plan.model_dump_json().encode("ascii")).hexdigest()
+                plan_digest = invocation_plan_digest(plan)
                 operation = TaskOwnerOperation(
                     task_key=key,
                     invocation_key=plan.key,
