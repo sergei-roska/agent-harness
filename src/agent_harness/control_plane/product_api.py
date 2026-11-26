@@ -756,11 +756,11 @@ class ProductTaskSubmissionService:
             raise ProductTaskApiError(404, "not_found", "the Product Project was not found")
 
         try:
-            page = self._resources.tasks.list_project_tasks(
-                valid_project_id,
-                after=after,
-                page_size=page_size,
-            )
+            store = self._resources.tasks
+            list_task_page = getattr(store, "list_project_task_head_records", None)
+            if not callable(list_task_page):
+                list_task_page = store.list_project_tasks
+            page = list_task_page(valid_project_id, after=after, page_size=page_size)
             if (
                 not isinstance(page, TaskPage)
                 or len(page.items) > page_size

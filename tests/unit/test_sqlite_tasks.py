@@ -1053,6 +1053,8 @@ def test_task_head_pages_match_full_pages(tmp_path: Path, monkeypatch: pytest.Mo
 
     monkeypatch.setattr(store, "_load_scope", None)
     for after, expected in ((None, first), (first.next_cursor, second)):
+        records = store.list_project_task_head_records(project_id, after=after, page_size=2)
+        assert records == expected
         actual = store.list_project_task_heads(project_id, after=after, page_size=2)
         assert actual.next_cursor == expected.next_cursor
         assert [(item.key, item.runner_kind, item.state) for item in actual.items] == [
