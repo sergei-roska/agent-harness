@@ -1975,15 +1975,15 @@ class CodexAppServerAdapter:
         self, session: _Session, authorizer: ActionAuthorizer | None
     ) -> Callable[[JsonRpcRequest], Awaitable[Any]]:
         async def handler(request: JsonRpcRequest) -> Any:
-            try:
-                if session.developer_policy is not None:
-                    async with session.mediated_request_lock:
-                        return await self._handle_server_request(session, authorizer, request)
+            if session.developer_policy is None:
                 return await self._handle_server_request(session, authorizer, request)
-            except asyncio.CancelledError:
-                if session.developer_policy is not None and request.method == "item/tool/call":
-                    session.developer_ambiguous = True
-                raise
+            async with session.mediated_request_lock:
+                try:
+                    return await self._handle_server_request(session, authorizer, request)
+                except asyncio.CancelledError:
+                    if not session.read_only and request.method == "item/tool/call":
+                        session.developer_ambiguous = True
+                    raise
 
         return handler
 
@@ -2150,7 +2150,7 @@ class CodexAppServerAdapter:
             ):
                 session.developer_actions.append(result.action)
                 session.action_order.append(action_id)
-        if result.ambiguous:
+        if result.ambiguous and not session.read_only:
             session.developer_ambiguous = True
         self._add_message(session, f"Developer tool {tool_name}: {result.text}")
         return _tool_call_result(result.success, result.text)
