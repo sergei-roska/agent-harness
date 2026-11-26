@@ -34,6 +34,8 @@ REVIEWER_REPORT_KIND: Final = "REVIEWER_ROLE_REPORT"
 
 Text = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=4096)]
 ShortText = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=64)]
+# Echo fields a model may add; never compared, so any short string (even empty) is accepted.
+IgnoredEcho = Annotated[str, StringConstraints(strict=True, max_length=1024)]
 Excerpt = Annotated[str, StringConstraints(strict=True, max_length=2048)]
 HandoffDirection = Literal["TO_REVIEWER", "TO_DEVELOPER"]
 DiagnosticReason = Literal["MALFORMED", "MISMATCH"]
@@ -149,9 +151,9 @@ class ReviewerOutput(ContractModel):
 
     verdict: Verdict
     round_number: RoundNumber
-    request_sha256: ShortText | None = None
-    result_sha256: ShortText | None = None
-    head_commit: ShortText | None = None
+    request_sha256: IgnoredEcho | None = None
+    result_sha256: IgnoredEcho | None = None
+    head_commit: IgnoredEcho | None = None
     findings: tuple[Finding, ...] = Field(default=(), max_length=100)
     checks_reviewed: tuple[Text, ...] = Field(default=(), max_length=100)
     criterion_evidence: tuple[CriterionEvidence, ...] = Field(default=(), max_length=100)
