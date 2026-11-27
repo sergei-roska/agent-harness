@@ -21,6 +21,8 @@ _CANCEL_READY_FILE = ".agent-harness-offline-cancel-ready"
 _CANCEL_INTERRUPT_FILE = ".agent-harness-offline-cancel-interrupted"
 _QUOTA_WAIT_RELEASE_FILE = ".agent-harness-offline-quota-released"
 _QUOTA_WAIT_OBSERVED_FILE = ".agent-harness-offline-quota-observed"
+_CHECKPOINT_RESTART_GATE_FILE = ".agent-harness-offline-checkpoint-restart-gate"
+_CHECKPOINT_RESTART_RELEASE_FILE = ".agent-harness-offline-checkpoint-restart-release"
 _TURN_START_RECEIVED_FILE = ".agent-harness-offline-turn-start-received"
 _WRITE_LOCK = threading.Lock()
 _INTERRUPTED = threading.Event()
@@ -28,6 +30,7 @@ _WAITING_FOR_INTERRUPT = False
 _CANCEL_WAIT_TEST = False
 _PROFILE_SWITCH_TEST = False
 _QUOTA_WAIT_TEST = False
+_CHECKPOINT_RESTART_TEST = False
 _TURN_START_ACK_LOSS_TEST = False
 _TASK_WORKSPACE: str | None = None
 
@@ -174,6 +177,42 @@ def _record_turn_start_request(request: dict[str, Any]) -> bool:
     return False
 
 
+def _hold_secondary_quota_observation() -> None:
+    home = Path(os.environ["CODEX_HOME"])
+    release = home / _CHECKPOINT_RESTART_RELEASE_FILE
+    if _read_profile_marker(_CHECKPOINT_RESTART_RELEASE_FILE, b"released\n"):
+        return
+    gate = home / _CHECKPOINT_RESTART_GATE_FILE
+    pending_gate = home / f"{_CHECKPOINT_RESTART_GATE_FILE}.pending"
+    descriptor = os.open(
+        pending_gate,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+    )
+    with os.fdopen(descriptor, "wb") as stream:
+        pid = os.getpid()
+        with open(f"/proc/{pid}/stat", "rb") as proc_stat:
+            stat_line = proc_stat.read(4096).decode("ascii")
+        stat_fields = stat_line[stat_line.rfind(")") + 2 :].split()
+        start_time = int(stat_fields[19])
+        if start_time <= 0:
+            raise RuntimeError("checkpoint-restart gate process identity is invalid")
+        stream.write(f"{pid}:{start_time}\n".encode("ascii"))
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.link(pending_gate, gate)
+    pending_gate.unlink()
+    directory_fd = os.open(home, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+    while not release.exists():
+        threading.Event().wait(0.01)
+    if release.read_bytes() != b"released\n":
+        raise RuntimeError("checkpoint-restart quota gate release marker is invalid")
+
+
 def _hold_unacknowledged_turn_start() -> None:
     """Keep the fake AppServer alive until recovery stops its exact process-use unit."""
     threading.Event().wait()
@@ -287,6 +326,8 @@ def _handle(request: dict[str, Any]) -> None:
             },
         )
     elif method == "account/rateLimits/read":
+        if _CHECKPOINT_RESTART_TEST and _profile_id() == "profile.codex.secondary":
+            _hold_secondary_quota_observation()
         exhausted = _QUOTA_WAIT_TEST and not _read_profile_marker(
             _QUOTA_WAIT_RELEASE_FILE, b"released\n"
         )
@@ -443,7 +484,8 @@ def _handle(request: dict[str, Any]) -> None:
 
 
 def main() -> None:
-    global _CANCEL_WAIT_TEST, _PROFILE_SWITCH_TEST, _QUOTA_WAIT_TEST, _TURN_START_ACK_LOSS_TEST
+    global _CANCEL_WAIT_TEST, _PROFILE_SWITCH_TEST, _QUOTA_WAIT_TEST
+    global _CHECKPOINT_RESTART_TEST, _TURN_START_ACK_LOSS_TEST
     if sys.argv[1:2] == ["--offline-cancel-test"]:
         _CANCEL_WAIT_TEST = True
         del sys.argv[1]
@@ -452,6 +494,10 @@ def main() -> None:
         del sys.argv[1]
     elif sys.argv[1:2] == ["--offline-quota-wait-test"]:
         _QUOTA_WAIT_TEST = True
+        del sys.argv[1]
+    elif sys.argv[1:2] == ["--offline-checkpoint-restart-test"]:
+        _PROFILE_SWITCH_TEST = True
+        _CHECKPOINT_RESTART_TEST = True
         del sys.argv[1]
     elif sys.argv[1:2] == ["--offline-turn-start-ack-loss-test"]:
         _TURN_START_ACK_LOSS_TEST = True

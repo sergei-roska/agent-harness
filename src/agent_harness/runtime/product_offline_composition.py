@@ -66,6 +66,7 @@ def prepare_fake_app_server(
     wait_for_cancel: bool = False,
     profile_switch_test: bool = False,
     quota_wait_test: bool = False,
+    checkpoint_restart_test: bool = False,
     turn_start_ack_loss_test: bool = False,
 ) -> str:
     """Write one exact code-owned fake wrapper mode used by offline fixtures."""
@@ -77,16 +78,29 @@ def prepare_fake_app_server(
             wait_for_cancel,
             profile_switch_test,
             quota_wait_test,
+            checkpoint_restart_test,
             turn_start_ack_loss_test,
         )
     ):
         raise ValueError("fake AppServer mode flags must be bool values")
-    if sum((wait_for_cancel, profile_switch_test, quota_wait_test, turn_start_ack_loss_test)) > 1:
+    if (
+        sum(
+            (
+                wait_for_cancel,
+                profile_switch_test,
+                quota_wait_test,
+                checkpoint_restart_test,
+                turn_start_ack_loss_test,
+            )
+        )
+        > 1
+    ):
         raise ValueError("fake AppServer fixture modes cannot be combined")
     body = _wrapper_bytes(
         wait_for_cancel=wait_for_cancel,
         profile_switch_test=profile_switch_test,
         quota_wait_test=quota_wait_test,
+        checkpoint_restart_test=checkpoint_restart_test,
         turn_start_ack_loss_test=turn_start_ack_loss_test,
     )
     binary.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -752,6 +766,7 @@ def _wrapper_bytes(
     wait_for_cancel: bool = False,
     profile_switch_test: bool = False,
     quota_wait_test: bool = False,
+    checkpoint_restart_test: bool = False,
     turn_start_ack_loss_test: bool = False,
 ) -> bytes:
     if wait_for_cancel:
@@ -760,6 +775,8 @@ def _wrapper_bytes(
         mode_argument = " --offline-profile-switch-test"
     elif quota_wait_test:
         mode_argument = " --offline-quota-wait-test"
+    elif checkpoint_restart_test:
+        mode_argument = " --offline-checkpoint-restart-test"
     elif turn_start_ack_loss_test:
         mode_argument = " --offline-turn-start-ack-loss-test"
     else:
@@ -801,6 +818,7 @@ def _read_fake_wrapper(binary: Path) -> bytes:
         _wrapper_bytes(wait_for_cancel=True),
         _wrapper_bytes(profile_switch_test=True),
         _wrapper_bytes(quota_wait_test=True),
+        _wrapper_bytes(checkpoint_restart_test=True),
         _wrapper_bytes(turn_start_ack_loss_test=True),
     ):
         raise ValueError("configured Codex executable is not the fixed fake AppServer")
