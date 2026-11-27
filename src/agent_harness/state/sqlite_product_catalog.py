@@ -142,10 +142,14 @@ class SQLiteProductCatalog:
     ) -> SaveResult:
         self._require_type(record, CatalogProfile)
         self._validate_optional_revision(expected_settings_revision)
+        if record.retired and record.enabled:
+            raise ProductCatalogConflict("a retired profile must remain disabled")
 
         def check(stored: CatalogProfile | None) -> None:
             if stored is None:
                 return
+            if stored.retired and (not record.retired or record.enabled):
+                raise ProductCatalogConflict("a retired profile cannot be restored or enabled")
             if record.profile.revision < stored.profile.revision:
                 raise ProductCatalogConflict("profile definition revision cannot decrease")
             if record.profile.revision == stored.profile.revision and (
@@ -614,11 +618,14 @@ class SQLiteProductCatalog:
                 )
         if check is not None:
             check(stored)
+        payload = record.model_dump_json()
+        if isinstance(record, CatalogProfile) and not record.retired:
+            payload = record.model_dump_json(exclude={"retired"})
         connection.execute(
             f"INSERT INTO {table}({key_column}, settings_revision, payload) VALUES (?, ?, ?) "
             f"ON CONFLICT({key_column}) DO UPDATE SET "
             "settings_revision = excluded.settings_revision, payload = excluded.payload",
-            (key, record.settings_revision, record.model_dump_json()),
+            (key, record.settings_revision, payload),
         )
         return SaveResult.CREATED
 

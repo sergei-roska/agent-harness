@@ -87,16 +87,25 @@ def _actions(
         enable_reason = "CREDENTIAL_NOT_ELIGIBLE"
     else:
         enable_reason = None
+    if item.retired:
+        retired_reason = "PROFILE_RETIRED"
+    else:
+        retired_reason = None
     return {
-        "observe": _unavailable_action(shared),
+        "observe": _unavailable_action(shared or retired_reason),
         "verify": _unavailable_action(
-            shared or (None if verifier_composed else "CHECK_NOT_COMPOSED")
+            shared or retired_reason or (None if verifier_composed else "CHECK_NOT_COMPOSED")
         ),
         "login": _unavailable_action(
-            shared or (None if codex_binary is not None else "CODEX_BINARY_NOT_CONFIGURED")
+            shared
+            or retired_reason
+            or (None if codex_binary is not None else "CODEX_BINARY_NOT_CONFIGURED")
         ),
-        "disable": _unavailable_action(shared or (None if item.enabled else "ALREADY_DISABLED")),
-        "enable": _unavailable_action(shared or enable_reason),
+        "disable": _unavailable_action(
+            shared or retired_reason or (None if item.enabled else "ALREADY_DISABLED")
+        ),
+        "enable": _unavailable_action(shared or retired_reason or enable_reason),
+        "remove": _unavailable_action(shared),
     }
 
 
@@ -217,6 +226,7 @@ def read_codex_profiles(resources: Any, *, verifier_composed: bool = False) -> d
                 "profile_id": profile_id,
                 "display_name": item.profile.name,
                 "enabled": item.enabled,
+                "retired": item.retired,
                 "credential": credential,
                 "quota": quota,
                 "billing_class": billing,

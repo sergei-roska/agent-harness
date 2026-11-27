@@ -141,6 +141,7 @@ class CatalogProfile(ContractModel):
     profile: AccountProfile
     profiles_root_ref: NonBlankText
     enabled: bool
+    retired: bool = False
     allow_credit_use: bool = False
     account_id_sha256: Sha256Hex | None = None
 
@@ -149,6 +150,8 @@ class CatalogProfile(ContractModel):
         root = Path(self.profiles_root_ref)
         if not root.is_absolute() or ".." in root.parts or "\x00" in self.profiles_root_ref:
             raise ValueError("profiles_root_ref must be an absolute path without '..'")
+        if self.retired and self.enabled:
+            raise ValueError("a retired profile cannot be enabled")
         return self
 
 

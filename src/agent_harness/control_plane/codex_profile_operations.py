@@ -65,6 +65,7 @@ from agent_harness.providers.codex.profile_home import (
     CodexProfileHomeError,
     inspect_auth_file_identity,
     prepare_profile_home,
+    remove_auth_file,
 )
 from agent_harness.state.product_catalog import CatalogProfile, ProductCatalogConflict
 
@@ -359,6 +360,40 @@ class CodexProfileOperations:
         except Exception as error:
             raise _failure(error) from None
 
+    def remove(self, profile_id: str) -> dict[str, Any]:
+        """Retire one profile before attempting safe local auth-file removal."""
+        try:
+            _, root = self._context(profile_id, allow_retired=True)
+            self._refuse_active_owner()
+            with self._locked(root, profile_id):
+                self._refuse_active_owner()
+                current = self._profile(profile_id, allow_retired=True)
+                if not current.retired:
+                    current = self._update(current, enabled=False, retired=True)
+                try:
+                    store = CodexCredentialStore.open_existing(root / profile_id, profile_id)
+                    record = store.read()
+                    if record.state == "ELIGIBLE":
+                        store.transition(
+                            expected_revision=record.revision,
+                            to_state="QUARANTINED",
+                            reason_code="LOCAL_REMOVAL_REQUESTED",
+                            auth_file_identity=record.auth_file_identity,
+                        )
+                except CredentialRecordMissingError:
+                    pass
+                except Exception:
+                    return _removal_result(profile_id, "INCOMPLETE", "UNKNOWN")
+                try:
+                    remove_auth_file(root, profile_id)
+                except (CodexProfileHomeError, OSError, ValueError):
+                    return _removal_result(profile_id, "INCOMPLETE", "UNKNOWN")
+            return _removal_result(profile_id, "REMOVED", "ABSENT")
+        except CodexProfileOperationRefused:
+            raise
+        except Exception as error:
+            raise _failure(error) from None
+
     def enable(self, profile_id: str) -> dict[str, Any]:
         """Re-enable a disabled profile. Only `enabled` changes: credit use is never touched."""
         try:
@@ -411,7 +446,7 @@ class CodexProfileOperations:
         except Exception as error:
             raise _failure(error) from None
 
-    def _profile(self, profile_id: str) -> CatalogProfile:
+    def _profile(self, profile_id: str, *, allow_retired: bool = False) -> CatalogProfile:
         try:
             valid_id = _ID.validate_python(profile_id, strict=True)
         except (ValidationError, TypeError):
@@ -419,6 +454,8 @@ class CodexProfileOperations:
         item = self._catalog.get_profile(valid_id)
         if item is None or item.profile.provider_id != PROVIDER_ID:
             _refuse(404, "profile_not_found", _NOT_FOUND)
+        if item.retired and not allow_retired:
+            _refuse(409, "profile_retired", "The Codex profile has been retired.")
         return item
 
     def _creation_settings(self) -> tuple[Path, Path]:
@@ -434,8 +471,10 @@ class CodexProfileOperations:
             _refuse(503, "codex_runtime_unavailable", "The profiles root is not a directory.")
         return root, binary
 
-    def _context(self, profile_id: str) -> tuple[CatalogProfile, Path]:
-        item = self._profile(profile_id)
+    def _context(
+        self, profile_id: str, *, allow_retired: bool = False
+    ) -> tuple[CatalogProfile, Path]:
+        item = self._profile(profile_id, allow_retired=allow_retired)
         root = self._profiles_root
         if root is None:
             _refuse(503, "codex_runtime_unavailable", "The provider runtime is not configured.")
@@ -474,11 +513,12 @@ class CodexProfileOperations:
                 "The Product Runtime owner is active. Stop it before changing this profile.",
             )
 
-    def _update(self, current: CatalogProfile, **changes: Any) -> None:
+    def _update(self, current: CatalogProfile, **changes: Any) -> CatalogProfile:
         updated = current.model_copy(
             update={**changes, "settings_revision": current.settings_revision + 1}
         )
         self._catalog.put_profile(updated, current.settings_revision)
+        return updated
 
 
 def _disabled_result(profile_id: str, outcome: str) -> dict[str, Any]:
@@ -487,6 +527,18 @@ def _disabled_result(profile_id: str, outcome: str) -> dict[str, Any]:
 
 def _enabled_result(profile_id: str, outcome: str) -> dict[str, Any]:
     return {"profile_id": profile_id, "action": "enable", "outcome": outcome, "enabled": True}
+
+
+def _removal_result(profile_id: str, outcome: str, auth_file: str) -> dict[str, Any]:
+    return {
+        "profile_id": profile_id,
+        "action": "remove",
+        "outcome": outcome,
+        "retired": True,
+        "enabled": False,
+        "local_auth_file": auth_file,
+        "provider_revocation": "NOT_PERFORMED",
+    }
 
 
 def _require_eligible(profiles_root: Path, profile_id: str) -> None:

@@ -510,6 +510,8 @@ class ProductTaskSubmissionService:
                 return operations.login(profile_id)
             if action == "disable":
                 return operations.disable(profile_id)
+            if action == "remove":
+                return operations.remove(profile_id)
             if action == "enable":
                 return operations.enable(profile_id)
             if action == "credit_use" and allowed is not None:
@@ -1919,6 +1921,23 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
         body = await run_in_threadpool(
             _service(request).codex_profile_action, profile_id, "disable"
         )
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
+    @router.post(
+        "/codex/profiles/{profile_id}/remove",
+        summary="Retire a Codex profile and remove its local auth file",
+        description=(
+            "Requires the Product Runtime owner to be stopped and the profile lock to be free. "
+            "Durably retires this exact catalog profile before attempting safe removal of its "
+            "Harness-owned auth.json. Retired profiles cannot be enabled or used by normal "
+            "Product profile operations. Standalone observe/check commands can update the local "
+            "credential record but cannot re-enable Product dispatch. The result reports "
+            "incomplete local cleanup honestly. This does not revoke provider-side credentials "
+            "or sessions."
+        ),
+    )
+    async def remove_codex_profile(request: Request, profile_id: str) -> JSONResponse:
+        body = await run_in_threadpool(_service(request).codex_profile_action, profile_id, "remove")
         return JSONResponse(body, headers={"Cache-Control": "no-store"})
 
     @router.post(

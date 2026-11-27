@@ -7,6 +7,7 @@ compare-and-set semantics, and the profile home lives in a temporary directory.
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from codex_credential_support import (
     seed_present_unverified,
 )
 from product_catalog_fixtures import profile as catalog_profile
+from pydantic import BaseModel, ConfigDict, ValidationError
 from test_product_task_submission_api import (
     FakeResources,
     FixedSnapshotSelector,
@@ -29,8 +31,13 @@ from test_product_task_submission_api import (
 )
 
 from agent_harness.contracts.providers import ProviderObservationEvidence, QuotaObservation
-from agent_harness.control_plane.codex_profile_operations import CodexLoginInstruction
+from agent_harness.control_plane.codex_profile_commands import run as run_codex_profile_command
+from agent_harness.control_plane.codex_profile_operations import (
+    CodexLoginInstruction,
+    CodexProfileOperationRefused,
+)
 from agent_harness.control_plane.product_api import ProductTaskSubmissionService
+from agent_harness.providers.codex.credential_store import CodexCredentialStore
 from agent_harness.providers.codex.launch import ProfileBusy, acquire_profile_lock_only
 from agent_harness.providers.codex.quota import (
     CodexQuotaResult,
@@ -40,6 +47,7 @@ from agent_harness.providers.codex.quota import (
 from agent_harness.state.interfaces import SaveResult
 from agent_harness.state.product_catalog import CatalogProfile, ProductCatalogConflict
 from agent_harness.state.runtime_control import RuntimeControlHead
+from agent_harness.state.sqlite_product_catalog import SQLiteProductCatalog
 
 CODEX = "provider.codex"
 RUNTIME_ID = "runtime.product-api"
@@ -132,6 +140,7 @@ def _service(
     verifier: bool = True,
     login_port: _LoginPort | None = None,
     verifier_factory: Any = None,
+    runtime_head_reader: Any = None,
 ) -> tuple[ProductTaskSubmissionService, _Catalog]:
     selected_project = project()
     resources = FakeResources(selected_project, snapshot(selected_project))
@@ -143,7 +152,7 @@ def _service(
     service = ProductTaskSubmissionService(
         cast(Any, resources),
         snapshot_selector=FixedSnapshotSelector(),
-        runtime_head_reader=_HeadReader(),
+        runtime_head_reader=runtime_head_reader or _HeadReader(),
         expected_runtime_id=RUNTIME_ID,
         codex_verifier_factory=(
             verifier_factory or (lambda *_args: _Verifier()) if verifier else None
@@ -158,6 +167,18 @@ class _HeadReader:
         return RuntimeControlHead(runtime_id=RUNTIME_ID, revision=0, last_generation=0)
 
 
+class _OldCatalogProfilePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: int
+    settings_revision: int
+    profile: dict[str, Any]
+    profiles_root_ref: str
+    enabled: bool
+    allow_credit_use: bool
+    account_id_sha256: str | None
+
+
 def _profile(root: Path, profile_id: str) -> CatalogProfile:
     item = catalog_profile(profile_id, provider_id=CODEX)
     return item.model_copy(update={"profiles_root_ref": str(root)})
@@ -167,6 +188,10 @@ def _post(
     service: ProductTaskSubmissionService, path: str, body: dict[str, Any] | None = None
 ) -> Any:
     return request(make_app(service), "POST", path, body={} if body is None else body)
+
+
+def _operations(service: ProductTaskSubmissionService) -> Any:
+    return service._codex_operations()
 
 
 def test_verify_login_and_disable_happy_path_never_leaks_auth_bytes(tmp_path: Path) -> None:
@@ -253,6 +278,233 @@ def test_disable_is_refused_while_a_changed_auth_file_is_unreconciled(tmp_path: 
     assert disabled.json()["error"]["code"] == "credential_changed_unresolved"
     assert catalog.items["profile.changed"].enabled is True
     assert AUTH_MARKER not in json.dumps(disabled.json())
+
+
+def test_remove_retires_profile_removes_only_local_auth_and_is_repeatable(tmp_path: Path) -> None:
+    root = tmp_path / "profiles"
+    root.mkdir(mode=0o700)
+    seed_eligible(root, "profile.remove")
+    service, catalog = _service(root, [_profile(root, "profile.remove")])
+    auth_path = root / "profile.remove" / "codex" / "auth.json"
+
+    removed = _operations(service).remove("profile.remove")
+    repeated = _operations(service).remove("profile.remove")
+    status = service.codex_profiles()
+
+    assert removed["outcome"] == "REMOVED"
+    assert removed["local_auth_file"] == "ABSENT"
+    assert removed["provider_revocation"] == "NOT_PERFORMED"
+    assert repeated["outcome"] == "REMOVED"
+    assert not auth_path.exists()
+    saved = catalog.items["profile.remove"]
+    assert saved.retired is True and saved.enabled is False and saved.allow_credit_use is False
+    profile_status = status["profiles"][0]
+    assert profile_status["retired"] is True
+    assert profile_status["actions"]["enable"] == {
+        "available": False,
+        "reason_code": "PROFILE_RETIRED",
+    }
+    assert profile_status["actions"]["remove"]["available"] is True
+    assert AUTH_MARKER not in json.dumps([removed, repeated, status])
+
+    for action in ("observe", "verify", "login", "enable"):
+        try:
+            getattr(_operations(service), action)("profile.remove")
+        except CodexProfileOperationRefused as refused:
+            assert refused.status == 409 and refused.code == "profile_retired"
+        else:
+            raise AssertionError(f"retired profile unexpectedly allowed {action}")
+
+
+def test_remove_http_route_retires_and_removes_without_leaking_auth(tmp_path: Path) -> None:
+    root = tmp_path / "profiles"
+    root.mkdir(mode=0o700)
+    seed_eligible(root, "profile.remove-http")
+    service, catalog = _service(root, [_profile(root, "profile.remove-http")])
+    auth_path = root / "profile.remove-http" / "codex" / "auth.json"
+
+    response = _post(service, "/api/v1/product/codex/profiles/profile.remove-http/remove")
+
+    assert response.status_code == 200
+    assert response.json()["action"] == "remove"
+    assert response.json()["outcome"] == "REMOVED"
+    assert response.json()["local_auth_file"] == "ABSENT"
+    assert catalog.items["profile.remove-http"].retired is True
+    assert catalog.items["profile.remove-http"].enabled is False
+    assert not auth_path.exists()
+    assert AUTH_MARKER not in json.dumps(response.json())
+
+
+def test_remove_refuses_busy_profile_without_retiring_it(tmp_path: Path) -> None:
+    root = tmp_path / "profiles"
+    root.mkdir(mode=0o700)
+    seed_eligible(root, "profile.remove-busy")
+    service, catalog = _service(root, [_profile(root, "profile.remove-busy")])
+    holder = acquire_profile_lock_only(root, "profile.remove-busy")
+    assert not isinstance(holder, ProfileBusy)
+    try:
+        try:
+            _operations(service).remove("profile.remove-busy")
+        except CodexProfileOperationRefused as refused:
+            assert refused.status == 409 and refused.code == "profile_in_use"
+        else:
+            raise AssertionError("removal unexpectedly succeeded while profile lock was held")
+    finally:
+        holder.release()
+
+    assert catalog.items["profile.remove-busy"].retired is False
+
+
+def test_remove_refuses_active_runtime_owner_without_retiring_it(tmp_path: Path) -> None:
+    root = tmp_path / "profiles"
+    root.mkdir(mode=0o700)
+    seed_eligible(root, "profile.remove-active")
+    active_reader = SimpleNamespace(
+        get_head=lambda: SimpleNamespace(owner=SimpleNamespace(state="RUNNING"))
+    )
+    service, catalog = _service(
+        root,
+        [_profile(root, "profile.remove-active")],
+        runtime_head_reader=active_reader,
+    )
+
+    try:
+        _operations(service).remove("profile.remove-active")
+    except CodexProfileOperationRefused as refused:
+        assert refused.status == 409 and refused.code == "runtime_owner_active"
+    else:
+        raise AssertionError("removal unexpectedly succeeded with an active owner")
+    assert catalog.items["profile.remove-active"].retired is False
+
+
+def test_remove_reports_unsafe_auth_path_and_can_finish_on_repeat(
+    tmp_path: Path, capsys: Any
+) -> None:
+    root = tmp_path / "profiles"
+    root.mkdir(mode=0o700)
+    seed_eligible(root, "profile.remove-unsafe")
+    service, catalog = _service(root, [_profile(root, "profile.remove-unsafe")])
+    auth_path = root / "profile.remove-unsafe" / "codex" / "auth.json"
+    auth_path.unlink()
+    auth_path.symlink_to(tmp_path / "outside-synthetic-auth")
+
+    incomplete = _operations(service).remove("profile.remove-unsafe")
+
+    assert incomplete["outcome"] == "INCOMPLETE"
+    assert incomplete["local_auth_file"] == "UNKNOWN"
+    assert catalog.items["profile.remove-unsafe"].retired is True
+    assert auth_path.is_symlink()
+    assert "outside-synthetic-auth" not in json.dumps(incomplete)
+    auth_path.unlink()
+    auth_path.write_bytes(AUTH_MARKER.encode("ascii"))
+    auth_path.chmod(0o600)
+
+    observed = run_codex_profile_command(
+        ["observe", "profile.remove-unsafe", "--profiles-root", str(root)]
+    )
+    checked = run_codex_profile_command(
+        [
+            "verify",
+            "profile.remove-unsafe",
+            "--profiles-root",
+            str(root),
+            "--codex-binary",
+            "/not-invoked",
+        ],
+        verifier_factory=lambda *_args: _Verifier(),
+    )
+    assert observed == 0 and checked == 0
+    assert (
+        CodexCredentialStore.open_existing(root / "profile.remove-unsafe", "profile.remove-unsafe")
+        .read()
+        .state
+        == "ELIGIBLE"
+    )
+    try:
+        _operations(service).enable("profile.remove-unsafe")
+    except CodexProfileOperationRefused as refused:
+        assert refused.code == "profile_retired"
+    else:
+        raise AssertionError("standalone credential changes re-enabled a retired profile")
+    assert catalog.items["profile.remove-unsafe"].enabled is False
+
+    completed = _operations(service).remove("profile.remove-unsafe")
+
+    assert completed["outcome"] == "REMOVED"
+    assert not auth_path.exists()
+    assert AUTH_MARKER not in json.dumps([incomplete, completed])
+    assert AUTH_MARKER not in capsys.readouterr().out
+
+
+def test_remove_finishes_when_catalog_row_has_no_profile_home(tmp_path: Path) -> None:
+    root = tmp_path / "profiles"
+    root.mkdir(mode=0o700)
+    service, catalog = _service(root, [_disabled(root, "profile.no-home")])
+
+    result = _operations(service).remove("profile.no-home")
+
+    assert result["outcome"] == "REMOVED"
+    assert result["local_auth_file"] == "ABSENT"
+    assert catalog.items["profile.no-home"].retired is True
+    assert not (root / "profile.no-home" / "codex" / "auth.json").exists()
+
+
+def test_retired_profile_cannot_be_reenabled_and_old_rows_still_read(tmp_path: Path) -> None:
+    root = tmp_path / "profiles"
+    root.mkdir(mode=0o700)
+    original = _profile(root, "profile.retired")
+    old_payload = original.model_dump(mode="python", warnings=False)
+    old_payload.pop("retired")
+    assert CatalogProfile.model_validate(old_payload).retired is False
+
+    catalog = SQLiteProductCatalog(tmp_path / "product-catalog.sqlite")
+    catalog.put_profile(original, None)
+    with sqlite3.connect(tmp_path / "product-catalog.sqlite") as connection:
+        nonretired_payload = connection.execute(
+            "SELECT payload FROM profiles WHERE profile_id = ?", ("profile.retired",)
+        ).fetchone()[0]
+    assert nonretired_payload == original.model_dump_json(exclude={"retired"})
+    assert "retired" not in json.loads(nonretired_payload)
+    assert _OldCatalogProfilePayload.model_validate_json(nonretired_payload)
+
+    invalid_retirement = original.model_copy(update={"retired": True})
+    try:
+        catalog.put_profile(invalid_retirement, 1)
+    except ProductCatalogConflict:
+        pass
+    else:
+        raise AssertionError("retired profile was stored enabled")
+    retired = original.model_copy(
+        update={"settings_revision": 2, "enabled": False, "retired": True}
+    )
+    catalog.put_profile(retired, 1)
+    with sqlite3.connect(tmp_path / "product-catalog.sqlite") as connection:
+        retired_payload = connection.execute(
+            "SELECT payload FROM profiles WHERE profile_id = ?", ("profile.retired",)
+        ).fetchone()[0]
+    assert retired_payload == retired.model_dump_json()
+    assert json.loads(retired_payload)["retired"] is True
+    assert catalog.get_profile("profile.retired").retired is True
+    try:
+        _OldCatalogProfilePayload.model_validate_json(retired_payload)
+    except ValidationError:
+        pass
+    else:
+        raise AssertionError("strict old profile reader accepted a retired row")
+
+    restrictions = catalog.get_live_restrictions("role.retired", 1, "profile.retired")
+    assert restrictions.profile_enabled is False
+    assert restrictions.permits_attempt is False
+    attempted_restore = retired.model_copy(
+        update={"settings_revision": 3, "enabled": True, "retired": False}
+    )
+
+    try:
+        catalog.put_profile(attempted_restore, 2)
+    except ProductCatalogConflict:
+        pass
+    else:
+        raise AssertionError("retired profile was restored")
 
 
 def _disabled(root: Path, profile_id: str) -> CatalogProfile:

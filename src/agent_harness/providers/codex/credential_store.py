@@ -61,6 +61,7 @@ REASON_CODES: Final[frozenset[str]] = frozenset(
         "VERIFICATION_AMBIGUOUS",
         "OPERATOR_RECOVERY",
         "PROVIDER_REFRESH_OBSERVED",
+        "LOCAL_REMOVAL_REQUESTED",
     }
 )
 

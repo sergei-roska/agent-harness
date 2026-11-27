@@ -369,6 +369,7 @@ class ProductRepositoryService:
             raise ProductRepositoryServiceInvalidInput("profile record is invalid") from error
         if (
             valid_record.enabled
+            or valid_record.retired
             or valid_record.allow_credit_use
             or valid_record.profile.credential_ref is not None
             or valid_record.account_id_sha256 is not None

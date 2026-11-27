@@ -516,6 +516,76 @@ def verify_auth_file_identity(
         raise CodexProfileHomeIntegrityError("auth.json changed after preflight")
 
 
+def remove_auth_file(profiles_root: Path, profile_id: str) -> bool:
+    """Remove only this profile's verified auth.json; missing home components are safe absence."""
+    pid = _validated_profile_id(profile_id)
+    layout = _layout_for(profiles_root, pid)
+    root_fd = _open_root(profiles_root)
+    profile_fd: int | None = None
+    codex_fd: int | None = None
+    try:
+        try:
+            os.stat(pid, dir_fd=root_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            if not _directory_path_matches(profiles_root, root_fd):
+                raise CodexProfileHomeIntegrityError("profiles root changed during removal")
+            return True
+        profile_fd = _private_directory_fd(root_fd, pid)
+        try:
+            os.stat("codex", dir_fd=profile_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            if not (
+                _directory_path_matches(profiles_root, root_fd)
+                and _directory_path_matches(layout.profile_dir, profile_fd, private=True)
+            ):
+                raise CodexProfileHomeIntegrityError("Codex profile path changed during removal")
+            return True
+        codex_fd = _private_directory_fd(profile_fd, "codex")
+        expected = inspect_auth_file_identity(layout)
+        if expected is None:
+            try:
+                os.stat(_AUTH_FILE_NAME, dir_fd=codex_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise CodexProfileHomeIntegrityError("auth.json appeared during removal")
+        else:
+            try:
+                before = os.stat(_AUTH_FILE_NAME, dir_fd=codex_fd, follow_symlinks=False)
+            except OSError as exc:
+                raise CodexProfileHomeIntegrityError("auth.json changed during removal") from exc
+            if not stat.S_ISREG(before.st_mode) or _auth_file_identity(before) != expected:
+                raise CodexProfileHomeIntegrityError("auth.json changed during removal")
+            try:
+                os.unlink(_AUTH_FILE_NAME, dir_fd=codex_fd)
+                os.fsync(codex_fd)
+            except OSError as exc:
+                raise CodexProfileHomePathError("auth.json could not be removed safely") from exc
+            try:
+                os.stat(_AUTH_FILE_NAME, dir_fd=codex_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                raise CodexProfileHomeIntegrityError(
+                    "auth.json removal could not be verified"
+                ) from exc
+            else:
+                raise CodexProfileHomeIntegrityError("auth.json remains after removal")
+        if not (
+            _directory_path_matches(layout.profile_dir.parent, root_fd)
+            and _directory_path_matches(layout.profile_dir, profile_fd, private=True)
+            and _directory_path_matches(layout.codex_home, codex_fd, private=True)
+        ):
+            raise CodexProfileHomeIntegrityError("Codex profile path changed during removal")
+        return True
+    finally:
+        if codex_fd is not None:
+            os.close(codex_fd)
+        if profile_fd is not None:
+            os.close(profile_fd)
+        os.close(root_fd)
+
+
 def verify_home_integrity(layout: CodexProfileLayout) -> CodexAuthFileIdentity | None:
     """Refuse a home that holds instruction or extension sources the Harness did not write.
 
