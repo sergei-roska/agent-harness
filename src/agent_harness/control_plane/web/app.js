@@ -979,6 +979,7 @@
     ALREADY_DISABLED: 'The profile is already disabled.',
     ALREADY_ENABLED: 'The profile is already enabled.',
     CREDENTIAL_NOT_ELIGIBLE: 'Enabling needs an ELIGIBLE credential. Read the login file and check the login first.',
+    PROFILE_RETIRED: 'This profile is retired and Product dispatch is permanently disabled.',
   };
   const profileQuotaReasonText = {
     NO_STORED_OBSERVATION: 'No stored observation yet. A Task run or Check login records one.',
@@ -1001,6 +1002,7 @@
     ['login', 'Show login command'],
     ['disable', 'Disable profile'],
     ['enable', 'Enable profile'],
+    ['remove', 'Remove profile'],
   ];
 
   function profileTimestamp(value) {
@@ -1038,7 +1040,8 @@
     const known = credential.available === true && profileCredentialLabels[credential.state];
     const label = known ? profileCredentialLabels[credential.state] : ['Not readable', 'unknown', ''];
     const note = known ? label[2] : (profileReasonText[credential.reason_code] || 'The credential state could not be read.');
-    fact('Catalog', item.enabled === true ? 'Enabled' : item.enabled === false ? 'Disabled' : 'Unknown');
+    fact('Catalog', item.retired === true ? 'Retired - Product dispatch permanently disabled' :
+      item.enabled === true ? 'Enabled' : item.enabled === false ? 'Disabled' : 'Unknown');
     fact('Credential state', el('span', { className: 'profile-state' }, [profileBadge(label[0], label[1], label[2]), el('span', { text: note })]));
     if (known) {
       fact('Record', 'Reason ' + String(credential.reason_code) + ', revision ' + String(credential.revision) +
@@ -1117,7 +1120,11 @@
       const entry = actions[name] || {};
       const available = entry.available === true;
       const reasonId = 'profile-' + item.profile_id + '-' + name + '-reason';
-      const control = keyed(button(label, () => runProfileAction(item, name), '', busy || !available),
+      const isRemoval = name === 'remove';
+      const removalBusy = isRemoval && state.profileBusy === item.profile_id + ':remove';
+      const actionLabel = isRemoval ? (removalBusy ? 'Removing profile...' :
+        item.retired === true ? 'Check local auth cleanup' : label) : label;
+      const control = keyed(button(actionLabel, () => runProfileAction(item, name), '', busy || !available),
         'profile-' + item.profile_id + '-' + name);
       if (!available) {
         control.setAttribute('aria-describedby', reasonId);
@@ -1161,6 +1168,15 @@
     }
     if (action === 'enable') {
       return { tone: 'success', text: result.outcome === 'OK' ? 'Profile enabled. Credit use is unchanged.' : 'Profile was already enabled.' };
+    }
+    if (action === 'remove') {
+      if (result.outcome === 'REMOVED') {
+        return { tone: 'success', text: 'Profile retired. Product dispatch is permanently disabled. The local auth.json file is absent. The provider account/session was not remotely revoked.' };
+      }
+      if (result.outcome === 'INCOMPLETE') {
+        return { tone: 'warning', text: 'Profile retired and Product dispatch is permanently disabled, but local auth.json removal is incomplete. Its state is unknown; fix the local file or profile issue, then retry local auth removal. The provider account/session was not remotely revoked.' };
+      }
+      return { tone: 'warning', text: 'Profile removal returned an unrecognized outcome. Product dispatch state and local auth.json state need a fresh status read.' };
     }
     return { tone: 'success', text: result.outcome === 'OK' ? 'Credit use is off.' : 'Credit use was already off.' };
   }
@@ -1320,6 +1336,10 @@
   // refuses anything unsafe, and its refusal text is shown next to the profile.
   async function runProfileAction(item, action, requestBody) {
     if (profileActionBusy() || !state.profilesRoute || activeRoute() !== 'profiles') return;
+    if (action === 'remove') {
+      const confirmed = window.confirm('Remove profile ' + item.profile_id + '? Product dispatch will be permanently disabled. The local auth.json file will be removed when safe. The provider account/session will not be remotely revoked. Continue?');
+      if (!confirmed) return;
+    }
     const request = state.profilesRequest;
     state.profileBusy = item.profile_id + ':' + action;
     state.profileNotice = null;

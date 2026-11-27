@@ -10,9 +10,10 @@ reboot (see [MASTER_PLAN sections 371-377](docs/MASTER_PLAN.md#371-first-live-de
 Product UI data and workflows are recorded in [sections 378-385](docs/MASTER_PLAN.md#378-product-dashboard-screen-specifications-2026-11-26).
 These dated results do not establish complete live isolation or final M2 acceptance. M2 remains
 open. On 2026-11-27 the owner deferred further UI redesign while prioritizing M2 functionality;
-the existing functional UI remains in use. Codex profile retirement is implemented through an
-explicit local API action; see [section 386](docs/MASTER_PLAN.md#386-local-codex-profile-retirement-2026-11-27)
-for cleanup limits and verification. Credit use remains disabled. No new live run is claimed by this update.
+the existing functional UI remains in use. Connections now exposes local Codex profile removal with
+confirmation and distinct REMOVED/INCOMPLETE feedback; incomplete local cleanup can be retried.
+Remote account/session revocation and paid credit use remain unsupported. See [sections 386-387](docs/MASTER_PLAN.md#386-local-codex-profile-retirement-2026-11-27)
+for cleanup limits and checks. No new live run is claimed by this update.
 
 The protected `GET /api/v1/product/projects` route now lists only the existing Product Runtime's
 bound Project IDs, names and current revisions. It does not provision resources or start Runtime;
@@ -35,7 +36,8 @@ Task detail shows the current state and gives direct access to the overview,
 recorded execution, results and review, and Task requests. Recorded execution
 shows the Steps and Attempts already retained for the current Run.
 Runtime shows the recorded owner status. Connections shows Codex profiles,
-including catalog state and the freshness of stored quota observations.
+including catalog state, the freshness of stored quota observations, and a
+confirmed local removal action with honest cleanup results.
 
 An offline process-bound reconciliation regression exercises the stopped-owner command through
 ProductRunner using disposable state and a fake systemd/process-use boundary. It confirms the Task
@@ -1268,7 +1270,7 @@ The Tasks page in `/ui/?mode=product` offers the same actions, including the rev
 - Developer v1 is activated in the local Product catalog. Reviewer/Tester v1 has been active in the same catalog since 2026-11-26 by owner-delegated decision. An explicit Developer fixture policy and disposable ledger can reach Codex settings only through private in-process `ProductOfflineComposition` startup. The subprocess owner entry point reconstructs default settings and does not transport these offline fixtures. The pinned live composition derives Developer controls from pinned resources ([MASTER_PLAN section 363](docs/MASTER_PLAN.md#363-m2-pinned-live-codex-composition-derives-developer-controls-2026-11-25)). Codex admission in the live composition fails closed and admits only the Developer and Reviewer/Tester with their respective pinned policies. After a Developer result, the runner hands off to the Reviewer/Tester Agent, which uses a read-only mediated Codex session with only `harness_list_files`, `harness_read_file`, and `harness_run_command`. Pinned checks run in the CommandSandbox on a disposable read-only copy. The Agent returns a JSON verdict (`APPROVE` or `REJECT`) with findings, and the Task then waits for the owner's review. See the [Reviewer/Tester Role definition](docs/roles/reviewer-tester.md).
 - Quota: the latest read-only observation per profile is stored from Check login or a runner observation, labeled by origin, with display-only freshness; with no valid observation it is UNKNOWN ([MASTER_PLAN sections 364](docs/MASTER_PLAN.md#364-m2-u2-quota-observation-re-enable-and-account-bucket-display-2026-11-25) and [365](docs/MASTER_PLAN.md#365-m2-u2-runner-quota-observation-persistence-2026-11-25)).
 - Credit use is off. `allow_credit_use` is displayed, but its control is disabled; only the subscription-only turn guard exists, and metered or credit-holding profiles stay ineligible.
-- `POST /api/v1/product/codex/profiles/{profile_id}/remove` retires a profile in the Product catalog before cleanup, preserves Agent and snapshot history references, and removes only the local `auth.json` when safely identified. Incomplete cleanup can be retried; no remote revocation is performed, and Product dispatch stays disabled. The UI does not expose this action yet. Standalone `codex-profile` observe/verify commands do not consult retirement, but cannot re-enable Product dispatch. No live account or credential action was performed; credit use remains disabled. See [MASTER_PLAN section 386](docs/MASTER_PLAN.md#386-local-codex-profile-retirement-2026-11-27).
+- `POST /api/v1/product/codex/profiles/{profile_id}/remove` retires a profile in the Product catalog before cleanup, preserves Agent and snapshot history references, and removes only the local `auth.json` when safely identified. Connections requires confirmation, reports REMOVED and INCOMPLETE distinctly, and allows incomplete cleanup to be retried. Product dispatch stays disabled; remote account/session revocation and paid credit use are unsupported. Standalone `codex-profile` observe/verify commands do not consult retirement, but cannot re-enable Product dispatch. No live account or credential action was performed. See [MASTER_PLAN sections 386-387](docs/MASTER_PLAN.md#386-local-codex-profile-retirement-2026-11-27).
 - Runner limits: `max_steps_per_run` defaults to 4. A Task whose pinned snapshot contains a Reviewer/Tester Agent gets effective minimums of 6 Steps and 8 model turns for the bounded workflow; the stored Project settings are unchanged. Tasks without that Agent keep their configured limits.
 - Further reading: [M2 delivery plan, card M2-U3](docs/M2_DELIVERY_PLAN.md), [Codex credential provisioning protocol](docs/CODEX_SECRET_PROVISIONING_PROTOCOL.md), [Reviewer/Tester role](docs/roles/reviewer-tester.md), [Developer control handoff](docs/DEVELOPER_CONTROL_HANDOFF.md).
 

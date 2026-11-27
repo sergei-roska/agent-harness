@@ -1,8 +1,8 @@
 # Remaining M2 delivery plan
 
-Current status (2026-11-27): M2 remains open. MASTER_PLAN sections 371-377 record live Developer and Reviewer/Tester Tasks, review/rework, and owner recovery after a host reboot. Sections 378-385 record Product UI reads and Task workflows. Section 386 records local Codex profile retirement and its retry, history, and dispatch boundaries. These dated results do not prove full live isolation or complete M2 acceptance. The owner deferred further UI redesign on 2026-11-27 while prioritizing M2 functionality; existing UI remains usable. The UI does not expose profile retirement, remote revocation is not performed, and credit use remains disabled.
+Current status (2026-11-27): M2 remains open. MASTER_PLAN sections 371-377 record live Developer and Reviewer/Tester Tasks, review/rework, and owner recovery after a host reboot. Sections 378-385 record Product UI reads and Task workflows; section 386 records local Codex profile retirement and section 387 records its Connections control. These dated results do not prove full live isolation or complete M2 acceptance. The owner deferred further UI redesign on 2026-11-27 while prioritizing M2 functionality; existing UI remains usable. Connections exposes confirmed local removal and distinct REMOVED/INCOMPLETE feedback, with retry guidance for incomplete cleanup. Remote account/session revocation and paid credit use remain unsupported; credit use remains disabled.
 
-Planning baseline: `develop` at `6199d31`, refreshed through MASTER_PLAN section 386. This is the
+Planning baseline: `develop` at `6199d31`, refreshed through MASTER_PLAN section 387. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -2123,8 +2123,10 @@ create-profile is done: a new profile is created disabled, with an empty Harness
 ABSENT credential record, and the owner logs in with the displayed terminal command.
 Update 2026-11-27 ([section 386](MASTER_PLAN.md#386-local-codex-profile-retirement-2026-11-27)):
 explicit local API retirement is implemented and preserves Agent and snapshot history references.
-The Codex profiles UI does not expose removal; UI removal is deferred. Remote revocation is not
-performed by the local retirement action.
+The Connections UI exposes confirmed local removal and distinct REMOVED/INCOMPLETE feedback, with
+retry guidance for incomplete cleanup ([section 387](MASTER_PLAN.md#387-connections-local-codex-profile-removal-control-2026-11-27)).
+Remote account/session revocation is not performed by the local retirement action; paid credit use
+remains unsupported.
 Depends on: U1, S1 and reviewed account API/secret-lifecycle contract; live account mutations need
 their existing explicit authorization. Boundary: provider-local supported auth operations,
 Control Plane profile service and account UI; no authentication bytes in ordinary config or logs.

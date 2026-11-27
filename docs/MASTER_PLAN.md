@@ -1,6 +1,6 @@
 # Agent Harness - Master Plan
 
-Current status (2026-11-27; planning baseline `develop` at `6199d31`, refreshed through section 386): M1 is accepted as an offline fake-provider milestone. M2 remains open. Sections 371-377 record owner-authorized live Developer and Reviewer/Tester Tasks, review and rework, and recovery after a host reboot. Sections 378-385 record the current Product UI data views and Task workflows; section 386 records local Codex profile retirement and its boundaries. The owner deferred further UI redesign on 2026-11-27 while prioritizing M2 functionality; the existing UI remains usable. These recorded runs and UI checks do not establish complete live isolation, final M2 acceptance, or new activity after the dated entries. Codex profile retirement is implemented as a local API action; the UI does not expose it and no remote revocation is performed. Credit use remains disabled. Keep live isolation evidence, integrated profile switching, complete recovery and M2 acceptance open. M3-M7 are planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
+Current status (2026-11-27; planning baseline `develop` at `6199d31`, refreshed through section 387): M1 is accepted as an offline fake-provider milestone. M2 remains open. Sections 371-377 record owner-authorized live Developer and Reviewer/Tester Tasks, review and rework, and recovery after a host reboot. Sections 378-385 record the current Product UI data views and Task workflows; section 386 records local Codex profile retirement and its boundaries; section 387 records the Connections removal control. The owner deferred further UI redesign on 2026-11-27 while prioritizing M2 functionality; the existing UI remains usable. These recorded runs and UI checks do not establish complete live isolation, final M2 acceptance, or new activity after the dated entries. Connections exposes confirmed local Codex profile removal with distinct REMOVED/INCOMPLETE feedback and retry guidance. Remote account/session revocation and paid credit use remain unsupported. Credit use remains disabled. Keep live isolation evidence, integrated profile switching, complete recovery and M2 acceptance open. M3-M7 are planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
 
 Historical status (2026-11-12; planning baseline `afe3563`): M1 is accepted as an offline fake-provider milestone. M2 remained open. Accepted offline evidence at that date included Product owner infrastructure, fixed-fake P3 recovery/STOP slices, S1a auth-file metadata preflight, S1b refusal of unsupported credential references, the Task-side P2b-2q owner-mediated Codex adapter, the P2b-2v generation-derived adapter route through ProductRunner and the owner coordinator against the repository fake AppServer, and one installed fixed-fake owner/API/review closure path (section 315). The private P2 composition then spanned parent START registration, fixed child bootstrap, pre-recovery/pre-claim validation, generation launch, active cleanup and abandoned recovery; installed-wheel evidence included one active Task STOP/recovery path and unknown profile-inventory refusal/retry (sections 222-224). Ordinary Product startup remained `FIXED_FAKE_V1`. Full P2/P3 acceptance, production Codex selection after S1/S2, integrated resume/profile switching, live admission, complete Product Task/UI workflows, individually agreed Roles and final M2 acceptance were open. M3-M7 were planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
 
@@ -6658,9 +6658,10 @@ and startup recovery. The Task list continues to omit private goals.
 `POST /api/v1/product/codex/profiles/{profile_id}/remove` retires and disables
 the catalog profile before cleanup, preserving Agent and snapshot history
 references. It removes only a safely identified local `auth.json`; incomplete
-cleanup is retryable. It does not revoke the remote account, and Product
-dispatch remains disabled for the retired profile. The UI does not expose the
-action. Standalone `codex-profile` observe/verify commands do not consult
+cleanup is retryable. It does not revoke the remote account/session, and Product
+dispatch remains disabled for the retired profile. At the time of this entry,
+the UI did not expose the action; see section 387 for the Connections control.
+Standalone `codex-profile` observe/verify commands do not consult
 catalog retirement, but cannot re-enable Product dispatch. A total of 129
 focused profile/catalog/home/status tests passed outside the sandbox before one
 additional HTTP regression was added; 16 profile-operations API tests passed
@@ -6668,3 +6669,16 @@ after that regression. Ruff, format, and mypy checks passed, as did the
 independent credential/durable-format review. These are focused checks, not a
 full-suite result. No live account or credential action was performed. Credit
 use remains disabled; M2 remains open.
+
+## 387. Connections local Codex profile removal control (2026-11-27)
+
+The existing Connections UI exposes local profile removal through the status
+`actions.remove` control. It requires confirmation that Product dispatch will
+be permanently disabled, local `auth.json` will be removed when safe, and the
+provider account/session will not be remotely revoked. Retired profiles are
+shown as retired; REMOVED and INCOMPLETE outcomes have distinct feedback, with
+incomplete cleanup retry guidance. Paid credit use remains unsupported and M2
+remains open. Checks: `uv run --locked pytest -q tests/unit/test_ui_shell.py`
+(70 passed), `node --check src/agent_harness/control_plane/web/app.js`,
+`git diff --check`, and ASCII scan. No browser run or live account/credential
+action was performed; the UI was not redesigned.
