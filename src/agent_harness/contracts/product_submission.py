@@ -5,9 +5,19 @@ from __future__ import annotations
 import hashlib
 import json
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import (
+    Field,
+    field_validator,
+    model_validator,
+)
 
-from agent_harness.contracts.common import ContractModel, NonBlankText, OpaqueId, PositiveRevision
+from agent_harness.contracts.common import (
+    ContractModel,
+    DisplayTitle,
+    NonBlankText,
+    OpaqueId,
+    PositiveRevision,
+)
 
 MAX_PRODUCT_SUBMISSION_BYTES = 131_072
 
@@ -21,6 +31,7 @@ class ProductTaskSubmissionRequest(ContractModel):
     goal: NonBlankText
     acceptance_criteria: tuple[NonBlankText, ...] = Field(min_length=1)
     constraints: tuple[NonBlankText, ...] = ()
+    display_title: DisplayTitle | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("acceptance_criteria", "constraints", mode="before")
     @classmethod

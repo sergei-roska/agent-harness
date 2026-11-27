@@ -1,5 +1,6 @@
 """Shared primitives for versioned Harness data contracts."""
 
+import unicodedata
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
@@ -23,6 +24,22 @@ def _check_schema_version(value: object) -> int:
 def _require_nonblank(value: str) -> str:
     if not value.strip():
         raise ValueError("value must not be blank")
+    return value
+
+
+def _normalize_display_title(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("display_title must be a string")
+    return value.strip()
+
+
+def _require_printable_display_title(value: str) -> str:
+    for character in value:
+        codepoint = ord(character)
+        if 0xFDD0 <= codepoint <= 0xFDEF or (codepoint & 0xFFFF) in {0xFFFE, 0xFFFF}:
+            raise ValueError("display_title must not contain Unicode noncharacters")
+        if not character.isprintable() and unicodedata.category(character) != "Cn":
+            raise ValueError("display_title must be a single printable line")
     return value
 
 
@@ -75,6 +92,12 @@ NonBlankText = Annotated[
     str,
     StringConstraints(strict=True, min_length=1),
     AfterValidator(_require_nonblank),
+]
+DisplayTitle = Annotated[
+    str,
+    BeforeValidator(_normalize_display_title),
+    StringConstraints(strict=True, min_length=1, max_length=120),
+    AfterValidator(_require_printable_display_title),
 ]
 InstructionText = Annotated[str, Field(strict=True)]
 PositiveRevision = Annotated[int, Field(strict=True, ge=1)]

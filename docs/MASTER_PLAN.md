@@ -6643,3 +6643,10 @@ An invalid scope cannot read records from the previously selected Project.
 Saved request returns link directly to their original Project and Task.
 A browser regression with overlapping Task IDs checks Back and Forward,
 direct links, rejected scopes, and byte-identical cancellation retry.
+
+## 385. Optional Product Task display title (2026-11-26)
+
+New Product Tasks can retain an explicitly authored title for the Board and
+detail. Untitled Task and submission serialization stays byte-identical.
+Title conflicts follow exact request identity through owner reconciliation
+and startup recovery. The Task list continues to omit private goals.

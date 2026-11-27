@@ -58,7 +58,9 @@ def project() -> ProjectDefinition:
     )
 
 
-def stored_submission(task_id: str = "task.one", sequence: int = 1) -> StoredProductSubmission:
+def stored_submission(
+    task_id: str = "task.one", sequence: int = 1, *, display_title: str | None = None
+) -> StoredProductSubmission:
     request = ProductTaskSubmissionRequest(
         project_id=PROJECT,
         client_request_id=f"request.{task_id}",
@@ -66,6 +68,7 @@ def stored_submission(task_id: str = "task.one", sequence: int = 1) -> StoredPro
         goal=f"Goal for {task_id}",
         acceptance_criteria=("The exact request is retained.",),
         constraints=("Use offline fakes.",),
+        display_title=display_title,
     )
     receipt = ProductSubmissionReceipt(
         project_id=PROJECT,
@@ -98,6 +101,7 @@ def initial_records(
         task_id=receipt.task_id,
         snapshot_id=receipt.snapshot_id,
         goal=request.goal,
+        display_title=request.display_title,
         constraints=request.constraints,
         acceptance_criteria=request.acceptance_criteria,
         state="PENDING",
@@ -253,21 +257,27 @@ class FakeRunner:
         acceptance_criteria: Sequence[str],
         snapshot_id: str,
         constraints: Sequence[str] = (),
+        display_title: str | None = None,
     ) -> TaskKey:
-        self.calls.append(
-            {
-                "task_id": task_id,
-                "goal": goal,
-                "acceptance_criteria": tuple(acceptance_criteria),
-                "snapshot_id": snapshot_id,
-                "constraints": tuple(constraints),
-            }
-        )
+        call: dict[str, object] = {
+            "task_id": task_id,
+            "goal": goal,
+            "acceptance_criteria": tuple(acceptance_criteria),
+            "snapshot_id": snapshot_id,
+            "constraints": tuple(constraints),
+        }
+        if display_title is not None:
+            call["display_title"] = display_title
+        self.calls.append(call)
         stored = next(row for row in self._queue_rows if row.receipt.task_id == task_id)
         head, bundle = initial_records(stored)
         if self.bad_goal:
             head = head.model_copy(
                 update={"task": head.task.model_copy(update={"goal": "Mismatched goal"})}
+            )
+        if display_title is not None:
+            head = head.model_copy(
+                update={"task": head.task.model_copy(update={"display_title": display_title})}
             )
         key = TaskKey(project_id=PROJECT, task_id=task_id)
         self.task_store.heads[key] = head
@@ -374,6 +384,7 @@ async def test_real_generation_gate_drains_reconciliation_from_queue_read_throug
             acceptance_criteria: Sequence[str],
             snapshot_id: str,
             constraints: Sequence[str] = (),
+            display_title: str | None = None,
         ) -> TaskKey:
             entered.set()
             await release.wait()
@@ -383,6 +394,7 @@ async def test_real_generation_gate_drains_reconciliation_from_queue_read_throug
                 acceptance_criteria=acceptance_criteria,
                 snapshot_id=snapshot_id,
                 constraints=constraints,
+                display_title=display_title,
             )
 
     runner = WaitingRunner(tasks, execution)
@@ -440,6 +452,21 @@ async def test_reconciles_exact_inputs_and_marks_verified_task_and_initial_run()
     assert queue.mark_calls == [(row.receipt.task_id, 2, "run.1")]
     assert result.receipt is not None and result.receipt.delivery_state == "RECONCILED"
     assert gate.releases == 1
+
+
+@pytest.mark.asyncio
+async def test_reconciles_and_verifies_optional_display_title() -> None:
+    row = stored_submission(display_title="Review the patch")
+    reconciler, _queue, tasks, execution, runner, _gate = make_reconciler((row,))
+
+    result = await reconciler.reconcile_one()
+
+    assert result.status == "RECONCILED"
+    assert runner.calls[0]["display_title"] == "Review the patch"
+    stored = next(iter(tasks.heads.values()))
+    bundle = next(iter(execution.bundles.values()))
+    assert stored.task.display_title == "Review the patch"
+    assert bundle.bundle.task.display_title == "Review the patch"
 
 
 @pytest.mark.asyncio

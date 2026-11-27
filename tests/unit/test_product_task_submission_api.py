@@ -1535,6 +1535,9 @@ def test_product_task_list_returns_bounded_project_pages_and_scoped_cursor() -> 
         storage_revision=3,
         current_run_id="run.product-api.first",
     )
+    first_task = first_task.model_copy(
+        update={"task": first_task.task.model_copy(update={"display_title": "Review patch"})}
+    )
     second_task = _stored_task("task.product-api.second", NOW + timedelta(seconds=1))
     cursor = TaskPageCursor(
         project_id=PROJECT_ID,
@@ -1559,6 +1562,7 @@ def test_product_task_list_returns_bounded_project_pages_and_scoped_cursor() -> 
         {
             "project_id": PROJECT_ID,
             "task_id": first_task.task.task_id,
+            "display_title": "Review patch",
             "task_state": "PENDING",
             "task_revision": 3,
             "current_run_id": "run.product-api.first",
@@ -1870,6 +1874,9 @@ def _review_report_case(
 def test_product_task_detail_returns_exact_task_run_and_declared_artifact_metadata() -> None:
     service, resources, _ = make_service()
     stored = _detail_task()
+    stored = stored.model_copy(
+        update={"task": stored.task.model_copy(update={"display_title": "Review patch"})}
+    )
     assert stored.current_run is not None
     run_scope = stored.current_run
     artifact = ArtifactRecord(
@@ -1952,6 +1959,7 @@ def test_product_task_detail_returns_exact_task_run_and_declared_artifact_metada
         "task_id": stored.task.task_id,
         "snapshot_id": SNAPSHOT_ID,
         "goal": stored.task.goal,
+        "display_title": "Review patch",
         "constraints": ["Do not reveal private paths."],
         "acceptance_criteria": ["Use exact journal evidence."],
         "state": "PENDING",
@@ -3428,6 +3436,20 @@ def test_exact_retry_returns_same_identity_before_current_project_revision_check
     assert replay.json()["task"]["task_id"] == first.json()["task"]["task_id"]
     assert resources.submissions.register_calls == 1
     assert selector.calls == [(PROJECT_ID, 1)]
+
+
+def test_submission_title_is_normalized_and_title_only_retry_conflicts() -> None:
+    service, resources, _ = make_service()
+    app = make_app(service)
+    first = submit(app, display_title="  Review the patch  ")
+    retry = submit(app, display_title="Review the patch")
+    conflict = submit(app, display_title="Review a different patch")
+
+    assert first.status_code == retry.status_code == 202
+    assert conflict.status_code == 409
+    assert resources.submissions.register_calls == 1
+    retained = resources.submissions.records[(PROJECT_ID, "request.product-api.one")]
+    assert retained.request.display_title == "Review the patch"
 
 
 def test_same_request_id_with_changed_content_conflicts() -> None:

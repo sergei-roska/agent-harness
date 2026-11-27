@@ -35,6 +35,7 @@ from starlette.concurrency import run_in_threadpool
 
 from agent_harness.contracts.common import (
     AwareUtcTimestamp,
+    DisplayTitle,
     NonBlankText,
     OpaqueId,
     PositiveRevision,
@@ -298,6 +299,7 @@ class ProductTaskSubmissionBody(BaseModel):
     goal: NonBlankText
     acceptance_criteria: tuple[NonBlankText, ...] = Field(min_length=1)
     constraints: tuple[NonBlankText, ...] = ()
+    display_title: DisplayTitle | None = None
     client_request_id: OpaqueId
 
     @field_validator("goal", mode="after")
@@ -628,6 +630,7 @@ class ProductTaskSubmissionService:
                 goal=body.goal,
                 acceptance_criteria=body.acceptance_criteria,
                 constraints=body.constraints,
+                display_title=body.display_title,
             )
         except (ValidationError, TypeError, ValueError) as error:
             raise ProductTaskApiError(
@@ -929,22 +932,23 @@ class ProductTaskSubmissionService:
                     }
 
             task = stored.task
+            task_detail: dict[str, Any] = {
+                "project_id": task.project_id,
+                "task_id": task.task_id,
+                "snapshot_id": task.snapshot_id,
+                "goal": task.goal,
+                "constraints": task.constraints,
+                "acceptance_criteria": task.acceptance_criteria,
+                "state": task.state,
+                "revision": stored.storage_revision,
+                "created_at": _timestamp(task.created_at),
+                "updated_at": _timestamp(task.updated_at),
+                "finished_at": None if task.finished_at is None else _timestamp(task.finished_at),
+            }
+            if task.display_title is not None:
+                task_detail["display_title"] = task.display_title
             detail = {
-                "task": {
-                    "project_id": task.project_id,
-                    "task_id": task.task_id,
-                    "snapshot_id": task.snapshot_id,
-                    "goal": task.goal,
-                    "constraints": task.constraints,
-                    "acceptance_criteria": task.acceptance_criteria,
-                    "state": task.state,
-                    "revision": stored.storage_revision,
-                    "created_at": _timestamp(task.created_at),
-                    "updated_at": _timestamp(task.updated_at),
-                    "finished_at": (
-                        None if task.finished_at is None else _timestamp(task.finished_at)
-                    ),
-                },
+                "task": task_detail,
                 "current_run": current_run,
                 "artifacts": artifacts,
                 "review_target": review_target,
@@ -2016,6 +2020,11 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
             {
                 "project_id": stored.task.project_id,
                 "task_id": stored.task.task_id,
+                **(
+                    {"display_title": stored.task.display_title}
+                    if stored.task.display_title is not None
+                    else {}
+                ),
                 "task_state": stored.task.state,
                 "task_revision": stored.storage_revision,
                 "current_run_id": (

@@ -20,6 +20,7 @@ from pydantic import (
 from agent_harness.contracts.common import (
     AwareUtcTimestamp,
     ContractModel,
+    DisplayTitle,
     Name,
     NonBlankText,
     OpaqueId,
@@ -163,6 +164,7 @@ class TaskRecord(ContractModel):
     project_id: OpaqueId
     snapshot_id: OpaqueId
     goal: NonBlankText
+    display_title: DisplayTitle | None = Field(default=None, exclude_if=lambda value: value is None)
     constraints: tuple[NonBlankText, ...] = ()
     acceptance_criteria: tuple[NonBlankText, ...] = ()
     state: TaskState = "PENDING"

@@ -18,6 +18,8 @@ Status Board. It opens by default in Product mode and is directly available
 at `/ui/?mode=product#tasks`. Select a Project to see its Tasks
 grouped by recorded state. Search and counts apply to the current page.
 Open a card for exact details or use New Ticket to queue a Task request.
+New Tickets can include an optional title shown on the Board. The list never
+returns the private Goal.
 Board and Task links keep their Project when bookmarked or revisited.
 Task detail shows the current state and gives direct access to the overview,
 recorded execution, results and review, and Task requests. Recorded execution
@@ -1178,6 +1180,9 @@ Verified against the source on 2026-11-24. Nothing here calls a provider or star
 ### Setup and local UI
 
 - Start with `./launcher.sh` (flags: [Setup, running, and verification](#setup-running-and-verification)). The launcher starts no Runtime.
+  For the display-title upgrade, stop the existing Product owner and update
+  the Control Plane and owner code together before queueing titled Tasks.
+  Pre-title binaries cannot decode records containing the new field.
 - Create an empty Product infrastructure root with `uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-provision`. This is absent-target-only, creates no manifest or catalog records, and returns `ready_for_start: false`; it does not activate a Role or start a provider.
 - Stage a roleless Project with `project-save`, then record its explicit repository settings with `product-repository-save`; both have readback commands. Repository save uses catalog CAS and requires the already provisioned root and matching Runtime identity. It does not inspect the checkout, add a Role/Agent/profile, create a snapshot/manifest, or make the root start-ready. See [the operator staging steps](docs/LOCAL_OPERATOR.md#staging-a-project-and-repository).
 - Provider settings, Developer policies, Agents and Profile enable have operator commands (`product-provider-settings-save`, `product-provider-policy-add`, `product-agent-save`, `product-profile-enable`); `product-repository-save` also creates the Project directories. Settings and policy commands refuse executables that recovery capsule capture would refuse. See [the operator commands](docs/LOCAL_OPERATOR.md#provider-settings-developer-policies-agents-and-profile-enable).

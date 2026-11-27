@@ -35,7 +35,9 @@ SNAPSHOT = "snapshot.submission.recovery"
 CREATED = datetime(2026, 11, 9, 12, tzinfo=UTC)
 
 
-def _queue(goal: str = "Keep the exact submitted inputs.") -> StoredProductSubmission:
+def _queue(
+    goal: str = "Keep the exact submitted inputs.", *, display_title: str | None = None
+) -> StoredProductSubmission:
     request = ProductTaskSubmissionRequest(
         project_id=PROJECT,
         client_request_id="request.submission.recovery",
@@ -43,6 +45,7 @@ def _queue(goal: str = "Keep the exact submitted inputs.") -> StoredProductSubmi
         goal=goal,
         acceptance_criteria=("No provider dispatch during submission reconciliation.",),
         constraints=("Use fake providers only.",),
+        display_title=display_title,
     )
     return StoredProductSubmission(
         request=request,
@@ -71,6 +74,7 @@ def _head(
         task_id=TASK,
         snapshot_id=SNAPSHOT,
         goal=request.goal,
+        display_title=request.display_title,
         constraints=request.constraints,
         acceptance_criteria=request.acceptance_criteria,
         state=state,  # type: ignore[arg-type]
@@ -247,6 +251,18 @@ def test_recovery_refuses_mismatched_or_advanced_queued_lineage(
         queued = _queue(queued_goal)
 
     result, runner = _scan(head, queued, bundle)
+    assert result.status == "GLOBAL_UNSAFE"
+    assert runner.recovered == []
+
+
+def test_recovery_refuses_queued_title_mismatch() -> None:
+    queued = _queue(display_title="Review the patch")
+    head = _head(queued)
+    mismatched_task = head.task.model_copy(update={"display_title": "Review another patch"})
+    mismatched_head = head.model_copy(update={"task": mismatched_task})
+
+    result, runner = _scan(mismatched_head, queued, None)
+
     assert result.status == "GLOBAL_UNSAFE"
     assert runner.recovered == []
 

@@ -877,6 +877,7 @@ def _is_pristine_queued_submission(
         or (task.state == "PENDING" and task.updated_at != task.created_at)
         or task.finished_at is not None
         or task.goal != request.goal
+        or task.display_title != request.display_title
         or task.constraints != request.constraints
         or task.acceptance_criteria != request.acceptance_criteria
         or head.closure is not None
@@ -929,6 +930,7 @@ def _is_pristine_queued_submission(
         or bundled_task.snapshot_id != receipt.snapshot_id
         or bundled_task.runner_kind != "PRODUCT"
         or bundled_task.goal != request.goal
+        or bundled_task.display_title != request.display_title
         or bundled_task.constraints != request.constraints
         or bundled_task.acceptance_criteria != request.acceptance_criteria
         or bundled_task.state != "PENDING"
@@ -973,6 +975,7 @@ def _submission_matches_task(head: object, queued: StoredProductSubmission) -> b
         and receipt.snapshot_id == task.snapshot_id
         and task.runner_kind == "PRODUCT"
         and task.goal == request.goal
+        and task.display_title == request.display_title
         and task.constraints == request.constraints
         and task.acceptance_criteria == request.acceptance_criteria
     )

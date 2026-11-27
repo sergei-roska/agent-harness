@@ -948,12 +948,26 @@ input[type="number"] {
   border-color: var(--accent);
   box-shadow: var(--shadow-raised);
 }
+:root[data-mode="product"] .product-board-title {
+  min-width: 0;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
 :root[data-mode="product"] .product-board-ticket-id {
   min-width: 0;
   color: var(--ink);
   font: 700 12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+:root[data-mode="product"] .product-detail-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 750;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 :root[data-mode="product"] .product-board-card-meta {
   display: flex;

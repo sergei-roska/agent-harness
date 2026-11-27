@@ -127,8 +127,12 @@ Execution-record failures include cross-scope references, duplicate per-Step att
 
 `ProductTaskSubmissionRequest` is a pure validated request envelope for the additive Product Task
 API. It contains a Project ID, caller request ID, expected Project revision, nonblank goal, at least
-one nonblank acceptance criterion, and optional constraints. It rejects unknown fields through the
-common contract model. Normalized canonical JSON sorts keys, uses compact ASCII JSON and is capped
+one nonblank acceptance criterion, optional constraints, and an optional
+`display_title`. The title is user-authored presentation metadata, limited
+to one printable line of up to 120 characters after trimming. It is fixed
+with the submission and omitted from the normalized serialization when absent,
+preserving the canonical bytes of earlier requests. The model rejects unknown
+fields through the common contract model. Normalized canonical JSON sorts keys, uses compact ASCII JSON and is capped
 at 131072 bytes. SHA-256 is an index digest only; idempotency equality must also compare the full
 canonical JSON.
 

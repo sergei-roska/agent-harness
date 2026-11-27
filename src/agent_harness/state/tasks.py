@@ -336,6 +336,7 @@ def immutable_task_inputs(task: TaskRecord) -> tuple[object, ...]:
         task.snapshot_id,
         task.created_at,
         task.goal,
+        task.display_title,
         task.constraints,
         task.acceptance_criteria,
         task.runner_kind,

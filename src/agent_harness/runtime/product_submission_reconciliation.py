@@ -40,6 +40,7 @@ class ProductSubmissionRunnerPort(Protocol):
         acceptance_criteria: Sequence[str],
         snapshot_id: str,
         constraints: Sequence[str] = (),
+        display_title: str | None = None,
     ) -> TaskKey: ...
 
 
@@ -167,13 +168,23 @@ class ProductSubmissionReconciler:
             phase = "runner_submit"
             request = stored.request
             receipt = stored.receipt
-            returned_key = await self._runner.submit(
-                task_id=receipt.task_id,
-                goal=request.goal,
-                acceptance_criteria=request.acceptance_criteria,
-                constraints=request.constraints,
-                snapshot_id=receipt.snapshot_id,
-            )
+            if request.display_title is None:
+                returned_key = await self._runner.submit(
+                    task_id=receipt.task_id,
+                    goal=request.goal,
+                    acceptance_criteria=request.acceptance_criteria,
+                    constraints=request.constraints,
+                    snapshot_id=receipt.snapshot_id,
+                )
+            else:
+                returned_key = await self._runner.submit(
+                    task_id=receipt.task_id,
+                    goal=request.goal,
+                    acceptance_criteria=request.acceptance_criteria,
+                    constraints=request.constraints,
+                    snapshot_id=receipt.snapshot_id,
+                    display_title=request.display_title,
+                )
             key = TaskKey(project_id=self._project.project_id, task_id=receipt.task_id)
             if returned_key != key:
                 raise _EvidenceMismatch("runner returned a different Task key")
@@ -236,6 +247,7 @@ class ProductSubmissionReconciler:
             or task.task_id != receipt.task_id
             or task.snapshot_id != receipt.snapshot_id
             or task.goal != request.goal
+            or task.display_title != request.display_title
             or task.constraints != request.constraints
             or task.acceptance_criteria != request.acceptance_criteria
             or task.state != "RUNNING"
@@ -280,6 +292,7 @@ class ProductSubmissionReconciler:
             or task.created_at != head.task.created_at
             or task.runner_kind != "PRODUCT"
             or task.goal != request.goal
+            or task.display_title != request.display_title
             or task.constraints != request.constraints
             or task.acceptance_criteria != request.acceptance_criteria
             or task.state != "PENDING"

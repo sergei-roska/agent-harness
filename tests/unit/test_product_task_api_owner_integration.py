@@ -127,6 +127,7 @@ def test_product_submission_survives_response_loss_and_reconciles_through_fixed_
         "client_request_id": "request.m2-t1a",
         "expected_project_revision": 1,
         "goal": "Prove durable Product submission reconciliation.",
+        "display_title": "Review the durable submission",
         "acceptance_criteria": ["One Task and one initial Run are retained."],
         "constraints": ["Use the offline fixed fake provider only."],
     }
@@ -235,16 +236,20 @@ def test_product_submission_survives_response_loss_and_reconciles_through_fixed_
         assert task_detail["task"]["project_id"] == project_id
         assert task_detail["task"]["task_id"] == task_id
         assert task_detail["task"]["snapshot_id"] == snapshot_id
+        assert task_detail["task"]["display_title"] == "Review the durable submission"
         assert task_detail["task"]["state"] in {"PENDING", "RUNNING", "WAITING_FOR_QUOTA"}
         assert task_detail["current_run"]["run_id"] == "run.1"
 
         page = client.get(f"/api/v1/product/projects/{project_id}/tasks?limit=10")
         assert page.status_code == 200
         assert [item["task_id"] for item in page.json()["tasks"]] == [task_id]
+        assert page.json()["tasks"][0]["display_title"] == "Review the durable submission"
+        assert "goal" not in page.json()["tasks"][0]
         assert task_detail["evidence"]["current_run_storage_revision"] is not None
 
         stored_task = resources.tasks.get_task(TaskKey(project_id=project_id, task_id=task_id))
         assert stored_task is not None
+        assert stored_task.task.display_title == "Review the durable submission"
         assert task_detail["task"]["state"] == stored_task.task.state
         bundle = resources.execution.get_run_bundle(
             RunScope(project_id=project_id, task_id=task_id, run_id="run.1")
@@ -255,6 +260,7 @@ def test_product_submission_survives_response_loss_and_reconciles_through_fixed_
         assert bundle.bundle.run.snapshot_id == snapshot_id
         assert bundle.bundle.task.project_id == project_id
         assert bundle.bundle.task.task_id == task_id
+        assert bundle.bundle.task.display_title == "Review the durable submission"
         task_page = resources.tasks.list_project_tasks(project_id, after=None, page_size=10)
         assert len(task_page.items) == 1
         assert bundle.bundle.attempts == ()

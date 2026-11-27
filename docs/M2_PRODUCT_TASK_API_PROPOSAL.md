@@ -107,6 +107,11 @@ names come from the pinned snapshot. Attempt provider and Profile IDs denote
 assignment. This projection adds no store lookup and does not return
 instructions, action arguments, raw output, or credentials.
 
+A typed Product submission may carry an optional `display_title`. The
+normalized title remains part of exact request identity and flows to the
+immutable Task and current Run. Task list and detail include the title only
+when supplied. The list excludes the private goal.
+
 Task detail exposes `review_target` for the unambiguous last
 result of the exact current Run while an unreviewed Task waits for approval; otherwise it is null.
 The field contains Run ID, artifact ID, digest, size and media type from declared metadata. It is

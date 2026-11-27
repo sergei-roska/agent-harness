@@ -1374,8 +1374,8 @@
       state.productAuthoringOpen = !state.productAuthoringOpen;
       renderKeepingFocus(app, renderProductTasks);
       if (state.productAuthoringOpen) {
-        const goal = document.getElementById('productTaskGoal');
-        if (goal) goal.focus();
+        const title = document.getElementById('productTaskTitle');
+        if (title) title.focus();
       }
     }, 'primary product-board-new-ticket', !canAuthor), 'product-new-ticket');
     newTicket.setAttribute('aria-expanded', String(authoringVisible));
@@ -1393,7 +1393,7 @@
     }
     const body = el('div', { className: 'task-list-wrap' });
     const actions = el('div', { className: 'actions product-board-toolbar' });
-    const search = keyed(el('input', { type: 'search', id: 'productBoardSearch', 'aria-label': 'Search Task IDs on this page', placeholder: 'Search Task IDs' }), 'product-board-search');
+    const search = keyed(el('input', { type: 'search', id: 'productBoardSearch', 'aria-label': 'Search Task titles and IDs on this page', placeholder: 'Search Task titles and IDs' }), 'product-board-search');
     search.value = state.productBoardSearch;
     actions.append(search);
     actions.append(keyed(button(state.productTasksLoading ? 'Loading page...' : state.productTasksError ? 'Retry page' : 'Refresh Tasks', () => {
@@ -1443,7 +1443,7 @@
   function productSubmissionDraft(project) {
     const key = project.project_id + '\u0000' + project.config_revision;
     if (!state.productSubmissionDrafts.has(key)) {
-      state.productSubmissionDrafts.set(key, { goal: '', criteria: '', constraints: '' });
+      state.productSubmissionDrafts.set(key, { title: '', goal: '', criteria: '', constraints: '' });
     }
     return state.productSubmissionDrafts.get(key);
   }
@@ -1524,35 +1524,39 @@
     form.addEventListener('submit', event => {
       event.preventDefault();
       draft.goal = goal.control.value;
+      draft.title = title.control.value;
       draft.criteria = criteria.control.value;
       draft.constraints = constraints.control.value;
       state.productSubmissionDrafts.set(project.project_id + '\u0000' + project.config_revision, draft);
-      submitProductTask(project, goal.control, criteria.control, constraints.control);
+      submitProductTask(project, title.control, goal.control, criteria.control, constraints.control);
     });
     form.append(el('div', { className: 'eyebrow', text: 'Project revision r' + project.config_revision }));
     form.append(el('p', { className: 'help', text: 'Your request is queued for Runtime. It may not appear in Tasks until a Task record is created. If Runtime is stopped or stopping, delivery waits until it starts again.' }));
+    const title = field('Title (optional)', 'productTaskTitle', draft.title, false, 'Optional Board title, up to 120 printable characters on one line.');
     const goal = field('Task goal', 'productTaskGoal', draft.goal, true, 'Describe the work to request.', { maxlength: 5000 });
     const criteria = field('Acceptance criteria', 'productTaskCriteria', draft.criteria, true, 'Enter at least one criterion, one per line. Blank lines are ignored.', { maxlength: 8000 });
     const constraints = field('Constraints (optional)', 'productTaskConstraints', draft.constraints, true, 'Enter one constraint per line. Blank lines are ignored.', { maxlength: 4000 });
     keyed(goal.control, 'product-task-goal');
+    keyed(title.control, 'product-task-title');
     keyed(criteria.control, 'product-task-criteria');
     keyed(constraints.control, 'product-task-constraints');
     const message = el('div', { className: 'form-message', id: 'productSubmitMessage', role: 'status', 'aria-live': 'polite' });
     if (state.productSubmissionError) panelMessage(message, state.productSubmissionError, 'error');
     const saveDraft = () => {
+      draft.title = title.control.value;
       draft.goal = goal.control.value;
       draft.criteria = criteria.control.value;
       draft.constraints = constraints.control.value;
       state.productSubmissionDrafts.set(project.project_id + '\u0000' + project.config_revision, draft);
     };
-    [goal.control, criteria.control, constraints.control].forEach(control => control.addEventListener('input', saveDraft));
+    [title.control, goal.control, criteria.control, constraints.control].forEach(control => control.addEventListener('input', saveDraft));
     const submit = el('button', { type: 'submit', className: 'button primary', disabled: state.productSubmissionInFlight, text: state.productSubmissionInFlight ? 'Saving request...' : 'Queue Task request' });
     keyed(submit, 'product-task-submit');
-    form.append(goal.wrapper, criteria.wrapper, constraints.wrapper, el('div', { className: 'actions' }, [submit]), message);
+    form.append(title.wrapper, goal.wrapper, criteria.wrapper, constraints.wrapper, el('div', { className: 'actions' }, [submit]), message);
     return card('New Task request', 'Queue only', form);
   }
 
-  function productSubmissionPayload(goal, criteria, constraints) {
+  function productSubmissionPayload(title, goal, criteria, constraints) {
     if (!goal.trim()) throw new Error('Enter a Task goal.');
     const accepted = criteria.split(/\r?\n/).map(item => item.trim()).filter(Boolean);
     if (!accepted.length) throw new Error('Enter at least one acceptance criterion.');
@@ -1563,7 +1567,16 @@
     if ([goal, ...accepted, ...constraintItems].some(item => limits.test(item))) {
       throw new Error('Remove control characters from the request text.');
     }
-    return { acceptance_criteria: accepted, constraints: constraintItems, goal };
+    const trimmedTitle = title.trim();
+    if (trimmedTitle && !validProductDisplayTitle(trimmedTitle)) {
+      throw new Error('Use a printable, single-line title of no more than 120 characters.');
+    }
+    return { acceptance_criteria: accepted, constraints: constraintItems, goal, display_title: trimmedTitle || null };
+  }
+
+  function validProductDisplayTitle(value) {
+    if (typeof value !== 'string' || !value || value !== value.trim() || Array.from(value).length > 120) return false;
+    return Array.from(value).every(character => character === ' ' || !/[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Z}\p{Noncharacter_Code_Point}]/u.test(character));
   }
 
   function createProductRequestId() {
@@ -1581,12 +1594,12 @@
     }
   }
 
-  async function submitProductTask(project, goalInput, criteriaInput, constraintsInput) {
+  async function submitProductTask(project, titleInput, goalInput, criteriaInput, constraintsInput) {
     if (state.productSubmissionInFlight || state.productSubmissionRecord ||
         state.productSubmissionRecordError || state.productSubmissionStorageError) return;
     let payload;
     try {
-      payload = productSubmissionPayload(goalInput.value, criteriaInput.value, constraintsInput.value);
+      payload = productSubmissionPayload(titleInput.value, goalInput.value, criteriaInput.value, constraintsInput.value);
     } catch (error) {
       state.productSubmissionError = error.message;
       renderProductSubmissionState();
@@ -1607,6 +1620,7 @@
       constraints: payload.constraints,
       client_request_id: requestId,
     };
+    if (payload.display_title) body.display_title = payload.display_title;
     const bodyJson = JSON.stringify(body);
     if (bodyJson.length > 20000) {
       state.productSubmissionError = 'This request is too large. Shorten the goal, criteria or constraints before queueing it.';
@@ -1689,6 +1703,7 @@
     if (record && record.status === 'PENDING' && record.parsed_body) {
       const key = record.project_id + '\u0000' + record.project_revision;
       state.productSubmissionDrafts.set(key, {
+        title: record.parsed_body.display_title || '',
         goal: record.parsed_body.goal,
         criteria: record.parsed_body.acceptance_criteria.join('\n'),
         constraints: record.parsed_body.constraints.join('\n'),
@@ -1719,7 +1734,7 @@
       return;
     }
     state.productSubmissionDrafts.set(record.project_id + '\u0000' + record.project_revision, {
-      goal: '', criteria: '', constraints: '',
+      title: '', goal: '', criteria: '', constraints: '',
     });
     state.productAuthoringOpen = true;
     setNotice('The previous queue receipt is retained by the server. A new request will receive a different request ID.', 'subtle');
@@ -1993,11 +2008,12 @@
       lanes.push({ key: 'other', label: 'Other states', states: [] });
     }
     const query = state.productBoardSearch.trim().toLowerCase();
-    const visible = state.productTasks.filter(task => task.task_id.toLowerCase().includes(query));
+    const visible = state.productTasks.filter(task => task.task_id.toLowerCase().includes(query) ||
+      (validProductDisplayTitle(task.display_title) && task.display_title.toLowerCase().includes(query)));
     if (!state.productTasks.length || !visible.length) {
       target.append(el('p', { className: 'product-board-empty', role: 'status', text: !state.productTasks.length ?
         'No Tasks on this page. Queued requests without a Task are not listed yet.' :
-        'No Task IDs match this search on the current page.' }));
+        'No Task titles or IDs match this search on the current page.' }));
     }
     lanes.forEach(lane => {
       const tasks = visible.filter(task => lane.key === 'other' ? !known.has(task.task_state) : lane.states.includes(task.task_state));
@@ -2017,6 +2033,9 @@
     if (!stale) attributes.href = '#' + productTaskRoute(task.project_id, task.task_id);
     const item = keyed(el(stale ? 'article' : 'a', attributes), 'product-open:' + task.task_id);
     const badge = task.task_state === 'PENDING' ? statusBadge(task.task_state) : productStatusBadge(task.task_state);
+    if (validProductDisplayTitle(task.display_title)) {
+      item.append(el('strong', { className: 'product-board-title', text: task.display_title }));
+    }
     item.append(el('strong', { className: 'product-board-ticket-id', text: task.task_id }), badge);
     const updated = Date.parse(task.updated_at);
     if (Number.isFinite(updated)) {
@@ -2104,6 +2123,9 @@
       el('p', {}, [el('strong', { text: 'Project: ' }), selectedProductProject().name]),
       el('p', {}, [el('strong', { text: 'Task reference: ' }), el('code', { text: task.task_id })]),
     ]);
+    if (validProductDisplayTitle(task.display_title)) {
+      identity.insertBefore(el('p', { className: 'product-detail-title', text: task.display_title }), identity.firstChild);
+    }
     target.append(el('div', { className: 'card product-detail-header' }, [identity, navigation]));
 
     const goal = el('div', { className: 'product-detail-copy' }, [el('p', { className: 'product-goal', text: task.goal })]);
@@ -3356,7 +3378,10 @@
     }
     const body = JSON.parse(value.body_json);
     const bodyKeys = body && Object.keys(body).sort().join(',');
-    if (!body || bodyKeys !== 'acceptance_criteria,client_request_id,constraints,expected_project_revision,goal' ||
+    const legacyBodyKeys = 'acceptance_criteria,client_request_id,constraints,expected_project_revision,goal';
+    const titledBodyKeys = 'acceptance_criteria,client_request_id,constraints,display_title,expected_project_revision,goal';
+    if (!body || (bodyKeys !== legacyBodyKeys && bodyKeys !== titledBodyKeys) ||
+        (bodyKeys === titledBodyKeys && !validProductDisplayTitle(body.display_title)) ||
         body.expected_project_revision !== value.project_revision ||
         body.client_request_id !== value.client_request_id || typeof body.goal !== 'string' ||
         !body.goal.trim() || body.goal.length > 5000 ||

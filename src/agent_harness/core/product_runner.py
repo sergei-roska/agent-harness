@@ -462,6 +462,7 @@ class ProductRunner(ReviewerWorkflowMixin):
         *,
         task_id: str,
         goal: str,
+        display_title: str | None = None,
         acceptance_criteria: Sequence[str],
         snapshot_id: str,
         constraints: Sequence[str] = (),
@@ -475,6 +476,8 @@ class ProductRunner(ReviewerWorkflowMixin):
         criteria = tuple(acceptance_criteria)
         if not criteria or any(not isinstance(item, str) or not item.strip() for item in criteria):
             raise RunnerRefused("a product Task needs at least one non-blank acceptance criterion")
+        if isinstance(display_title, str):
+            display_title = display_title.strip()
         snapshot = await self._call(self._config.get_snapshot, self._project_id, snapshot_id)
         if snapshot is None:
             raise RunnerRefused("the configuration snapshot does not exist")
@@ -493,6 +496,7 @@ class ProductRunner(ReviewerWorkflowMixin):
                         task_id=task_id,
                         snapshot_id=snapshot_id,
                         goal=goal,
+                        display_title=display_title,
                         constraints=tuple(constraints),
                         acceptance_criteria=criteria,
                         state="PENDING",
@@ -513,7 +517,9 @@ class ProductRunner(ReviewerWorkflowMixin):
                 )
                 head = await self._write_task(request)
             else:
-                self._require_same_submission(head, goal, tuple(constraints), criteria, snapshot_id)
+                self._require_same_submission(
+                    head, goal, display_title, tuple(constraints), criteria, snapshot_id
+                )
             await self._call(self._workspaces.create, task_id)
             if await self._call(self._execution.get_run_bundle, scope) is None:
                 bundle = initial_bundle(snapshot, head.task, scope, self._now())
@@ -4104,6 +4110,7 @@ class ProductRunner(ReviewerWorkflowMixin):
         self,
         head: StoredTaskRecord,
         goal: str,
+        display_title: str | None,
         constraints: tuple[str, ...],
         criteria: tuple[str, ...],
         snapshot_id: str,
@@ -4112,6 +4119,7 @@ class ProductRunner(ReviewerWorkflowMixin):
         if (
             task.runner_kind != "PRODUCT"
             or task.goal != goal
+            or task.display_title != display_title
             or task.constraints != constraints
             or task.acceptance_criteria != criteria
             or task.snapshot_id != snapshot_id
