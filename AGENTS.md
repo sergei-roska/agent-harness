@@ -88,7 +88,16 @@
 - Begin with a fake provider and disposable local state. No live provider, model turn, external write, or real account mutation belongs in default tests.
 - For behavioral changes, run the focused checks that establish acceptance. Security, durable formats, migrations, concurrency, cancellation, and recovery need relevant failure-path evidence.
 - Use independent review for shared contracts and risk areas. Use a challenger only for a concrete failure hypothesis; do not add agents or repeated suites without a decision they inform.
-- Documentation-only changes need structural and consistency checks, not a fabricated application test run. Report unrun or blocked verification honestly.
+- Documentation-only changes need structural and consistency checks, not a fabricated application test run.
+
+## Quality and completeness
+
+Think the problem through. Saving tokens is not a reason to stop early, skip the surrounding code, or answer a smaller question than the one asked. Sometimes think wider than the literal edit: what the user is actually trying to get, and what stays broken if only the obvious line changes.
+
+- Read the relevant code and the decisions it depends on before changing it.
+- When a narrow reading misses the point, follow the wider one and say what you widened. Do not turn that into extra features, test matrices, or process.
+- A placeholder, a dodge, or a half-answer that skips the hard part is not done.
+- Say the result plainly. The relaxed rules below already limit tests and ceremony. This section does not put them back.
 
 ## UI quality
 
@@ -100,8 +109,10 @@
 ## Relaxed working rules (owner decision 2026-11-24)
 
 This is the owner's personal project. It is not a client deliverable and does not go to production as a
-service. These rules relax the strict defaults elsewhere in this file and in the planning documents.
-Where they conflict, this section wins. They govern contributor behavior only, not product behavior.
+service. Drop excess tests, review gates, process records, and production-grade severity. Where those
+conflict with stricter defaults elsewhere in this file and in the planning documents, this section wins.
+It does not relax thinking the problem through. These rules govern contributor behavior only, not product
+behavior.
 
 Keep (never relaxed):
 - No unapproved paid API use, spending, top-up or paid fallback; no model turn or quota-consuming probe
@@ -118,8 +129,8 @@ Relaxed:
   stale or flaky test to rewriting it, with a one-line reason.
 - Verification: run only the focused checks that touch the change (affected tests, ruff, mypy on touched
   files). The full suite, installed-wheel matrix and idle-host runs are not required per change; run them
-  only before the owner asks for a release or when a change is broad. Report what was run; a skipped
-  broader check is noted, not a blocker.
+  only before the owner asks for a release or when a change is broad. Do not add a caveat that a broader
+  check was skipped. A skipped broader check is not a blocker.
 - Review: lead inspection of the diff is the default acceptance. Independent review is optional, used
   only when the owner asks or for a change to credential handling, the spending guard, or durable data
   formats. Review findings are advisory: fix real defects, drop pedantic ones. Existing "independent
@@ -133,3 +144,17 @@ Relaxed:
 - Design: choose the simplest approach that works for a single local owner. Do not add protocol
   hardening, recovery matrices or fail-closed machinery for threats that do not apply to a personal,
   local, single-user tool, unless the Keep list requires it. Record the tradeoff in one line.
+
+M5 looks suitable for a team staffed entirely by Luna. On M3 I would plan for Terra's involvement in advance. On M7 Luna can handle the measurements, and if they justify a migration I would bring Sol in for the design.
+
+| Stage | What I would trust to Luna | Where a stronger model helps |
+|---|---|---|
+| M3. Second CLI and delegation | Implement the adapter after checking the provider's capabilities, shared-quota accounting, and context handoff between agents. | Terra to find out how the second CLI actually behaves on cancellation, connection loss, and restart. Sol only if it stays disputed when it is safe to hand work to another provider after a lost response. M3 plan |
+| M4. Plugins and MCP | Manifests, registration, per-project tool allowlists, and the settings interface. | Sol for one end-to-end question: what happens if a running extension loses access to a secret or an action. Once the rules are fixed, Luna can do the implementation. M4 plan |
+| M5. Skill selection | Nearly the whole stage. Given priorities and a budget, the expected skill set and the reason for each exclusion can be written down in advance. The result is easy to check even when the inputs are reordered. | Rare consultation when a contradiction in the rules turns up. This is the best stage for an all-Luna team. M5 plan |
+| M6. Extension factories | Package validation, manifest checks, registration, and the activation interface. Luna can reuse the rules already checked in M4 and M5. | Terra to reproduce an interrupted activation or a rollback. Sol is needed if a pinned extension version conflicts with current permissions. M6 plan |
+| M7. Storage and multiple workers | Measure where SQLite or a single local worker gets in the way of real work. If the limits do not show up, M7 is deferred as the plan says. | If a migration is actually needed, bring Sol in to design write-ownership transfer and rollback, and Terra to check an interrupted transfer and recovery. A mistake here can affect tasks that are already saved. M7 plan |
+
+The documentation is good enough for Luna to lead these stages. Each card has dependencies, an observable result, and failure examples. Some cards explicitly assign defining the contract. M3, for example, still has to choose the second provider and find out what guarantees it gives. That card sets a research task well, but the adapter implementation needs that result first.
+
+So the scheme "Luna by default, Terra and Sol for a specific question" looks reasonable for this project. In the current plan I would budget several Terra calls on M3, and more substantial Sol involvement only if a real migration happens on M7. This is an assessment of the plan's content. There has been no comparative run of the teams on these stages yet.
