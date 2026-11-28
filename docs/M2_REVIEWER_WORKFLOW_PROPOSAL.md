@@ -168,8 +168,13 @@ remains the object of user review and Task closure.
   user review only after a diagnostic artifact is retained and PRODUCT closure preconditions hold.
   A failed/cancelled Step or conflicting durable identity does not use this path.
 - Cancellation, STOP, revocation, stale Role or profile configuration, quota wait and recovery
-  follow their existing gates. An already admitted operation drains before STOP is confirmed. A
-  stopping generation cannot dispatch another review or Developer Attempt.
+  follow their existing gates. An admitted provider operation drains through its exact response
+  receipt and terminal Attempt/Step before STOP is confirmed. A Reviewer report is a later local
+  projection: if the receipt is `RECEIVED` and its Step is complete when STOP is observed, retain
+  those exact facts and publish the canonical report on a later freshly admitted visit. Until that
+  report is validated and published, the review round is incomplete and its verdict is not
+  displayable as final. A stopping generation cannot dispatch another review or Developer Attempt;
+  a new generation rechecks current Role, profile, quota and permission gates before dispatch.
 
 ## Proposed acceptance evidence
 
@@ -265,9 +270,11 @@ Slice 1 reading of the contract (conservative where the text is silent):
   rework result must come from the handoff's target Step, and Step, Attempt and artifact
   identities are never shared between kinds or between the Developer and Reviewer sides. Later
   requests keep the Role, Agent, input digest and version of round 1.
-- A verdict that settles while STOP drains an admitted Attempt is recorded, but no review request
-  or rework handoff is authorized once STOP is observed. STOP after the stored user review is a
-  recorded drain signal. Cancellation is terminal and is refused after the stored user review.
-  Neither counts a round.
+- A verdict that settles while STOP drains an admitted Attempt is retained as the exact response
+  receipt with its terminal Attempt and completed Step. It is not a completed review round until
+  the canonical report is validated and published; that projection may wait for a later fresh
+  admission. No review request or rework handoff is authorized in the stopping generation. STOP
+  after the stored user review is a recorded drain signal. Cancellation is terminal and is refused
+  after the stored user review. Neither counts a round.
 - Reaching the user-review boundary needs only the facts above; the Task state write itself and
   its PRODUCT closure preconditions are slice 5.
