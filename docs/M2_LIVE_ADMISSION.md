@@ -44,15 +44,29 @@ authorize paid-credit use or top-up.
 
 Current action scope (2026-11-28): the current Product-pinned Codex binary is
 `/home/sr/.codex/packages/standalone/releases/0.172.0-x86_64-unknown-linux-musl/bin/codex`
-(SHA-256 `ad83b94c093f0cdd8176a6bc8005a461bdf23a759863e157d40f562b8a9d664d`). The
-first authorized live action is one non-turn `codex-profile verify codex-home` using
-the current Harness-owned profile. It performs App Server `initialize`, `config/read`,
-`account/read`, and `account/rateLimits/read`; it may update the local credential
-eligibility and quota-observation records. No Task dispatch or model turn is included
-in this action. No login, manual account/profile change, or remote revocation is
-included. Existing catalog state showed `codex-home` enabled, ELIGIBLE, and
-`allow_credit_use=false`; `codex-work` remains excluded from model dispatch until a
-fresh observation proves subscription-included use without credits.
+(SHA-256 `ad83b94c093f0cdd8176a6bc8005a461bdf23a759863e157d40f562b8a9d664d`). Two
+non-turn `codex-profile verify` checks were authorized for the existing Harness-owned
+`codex-home` and `codex-work` profiles. Each performs App Server `initialize`,
+`config/read`, `account/read`, and `account/rateLimits/read`; it may update local
+credential eligibility and quota-observation records. No Task dispatch or model turn
+is included. No login, manual account/profile change, or remote revocation is
+included. Both profiles are enabled, ELIGIBLE, and have `allow_credit_use=false`.
+
+Completed 2026-11-28: `codex-profile verify codex-home` succeeded with CLI version
+`0.172.0`, state `ELIGIBLE`, billing `SUBSCRIPTION_INCLUDED`, and reason
+`AUTH_VERIFIED`. Its quota observation was FRESH and AVAILABLE, with
+`SUBSCRIPTION_INCLUDED` billing, source `READ_ONLY_SNAPSHOT`, origin `CHECK_LOGIN`,
+and usage of 0% in the primary window and 73% in the secondary window. No Task
+dispatch or model turn occurred.
+
+Completed 2026-11-28: `codex-profile verify codex-work` succeeded with CLI version
+`0.172.0`, state `ELIGIBLE`, billing `SUBSCRIPTION_INCLUDED`, and reason
+`AUTH_VERIFIED`. At 12:18:37 UTC its quota observation was FRESH and AVAILABLE, with
+`SUBSCRIPTION_INCLUDED` billing, source `READ_ONLY_SNAPSHOT`, origin `CHECK_LOGIN`,
+and usage of 15% in the primary window and 54% in the secondary window. No Task
+dispatch or model turn occurred. These are timestamped observations, not a promise
+of availability at a later dispatch. Neither check closes the live in-turn guard,
+automatic profile switching, or full live isolation criteria.
 
 Stop before further provider use if the pinned binary or profile binding changes,
 credential verification fails, billing is METERED or UNKNOWN, ordinary use is
