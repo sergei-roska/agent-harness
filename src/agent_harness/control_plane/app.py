@@ -19,9 +19,12 @@ from agent_harness.core.fixture_scenario import FixtureScenario
 
 _DESCRIPTION = (
     "Local development Control Plane with a dependency-free UI shell and health endpoint. "
-    "Without an explicit fixture root only /api/v1/status answers; product Runtime, execution "
-    "controls and provider integration are not connected. With a fixture root the protected "
-    "/api/v1 routes drive the offline test-only fixture Runtime."
+    "Product API routes require an explicitly composed existing Product root and provide Task "
+    "reads/queues plus explicit Runtime START/STOP commands. Product START defaults to "
+    "FIXED_FAKE_V1; "
+    "CODEX_PROCESS_BOUND_V1 requires explicit live selection and can dispatch Tasks. Ordinary "
+    "status reads start no provider. With a fixture root the protected /api/v1 routes drive the "
+    "offline test-only fixture Runtime."
 )
 
 
@@ -61,11 +64,15 @@ def create_app(
 def _install_shell(app: FastAPI) -> None:
     @app.get("/health", tags=["development"])
     async def health() -> dict[str, object]:
-        """Report process liveness and the current product implementation boundary."""
+        """Report process liveness and whether Product API commands are composed."""
+        product_configured = app.state.product_task_submission_service is not None
         return {
             "status": "ok",
             "service": "agent-harness-control-plane",
-            "product_runtime": {"available": False, "status": "not_implemented"},
+            "product_runtime": {
+                "available": product_configured,
+                "status": "commands_configured" if product_configured else "not_configured",
+            },
         }
 
     @app.get("/", include_in_schema=False)

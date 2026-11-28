@@ -1,5 +1,9 @@
 # Agent Harness - Master Plan
 
+Product Runtime START/STOP update: the Product UI and API use the existing controller, with
+Fixed fake as the default and explicit confirmation for Codex live. The browser retains the exact
+command and selection for retries. Offline checks do not establish live behavior or M2 acceptance.
+
 Product recovery workflow update (2026-11-28): current-Run execution detail exposes each displayed
 Attempt ID, so an UNKNOWN Attempt can be identified for the existing stopped-owner reconciliation
 command. This does not add a UI reconciliation action or change its process-bound checks.

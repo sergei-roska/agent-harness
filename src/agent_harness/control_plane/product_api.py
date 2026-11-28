@@ -12,7 +12,7 @@ import binascii
 import hashlib
 import heapq
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,6 +30,7 @@ from pydantic import (
     TypeAdapter,
     ValidationError,
     field_validator,
+    model_validator,
 )
 from starlette.concurrency import run_in_threadpool
 
@@ -53,6 +54,7 @@ from agent_harness.contracts.execution import (
 from agent_harness.contracts.product_submission import ProductTaskSubmissionRequest
 from agent_harness.contracts.product_task_cancellation import ProductTaskCancellationRequest
 from agent_harness.contracts.product_task_resume import ProductTaskResumeRequest
+from agent_harness.contracts.runtime import RuntimeCommand
 from agent_harness.control_plane.codex_profile_commands import (
     VerifierFactory,
     make_verifier_factory,
@@ -136,6 +138,18 @@ class _ProductRuntimeHeadReader(Protocol):
     """Read-only access to the existing Product Runtime control head."""
 
     def get_head(self) -> RuntimeControlHead: ...
+
+
+class _ProductRuntimeCommandController(Protocol):
+    def start(self, command: RuntimeCommand) -> Any: ...
+
+    def stop(self, command: RuntimeCommand) -> Any: ...
+
+
+ProductRuntimeControllerFactory = Callable[
+    [Literal["FIXED_FAKE_V1", "CODEX_PROCESS_BOUND_V1"]],
+    _ProductRuntimeCommandController,
+]
 
 
 class ProductTaskSnapshotSelector(Protocol):
@@ -342,6 +356,24 @@ class ProductTaskResumeBody(BaseModel):
     client_request_id: OpaqueId
 
 
+class ProductRuntimeCommandBody(BaseModel):
+    """One exact Runtime command and its explicit Product launch selection."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    command: RuntimeCommand
+    execution_basis: Literal["FIXED_FAKE_V1", "CODEX_PROCESS_BOUND_V1"]
+
+    @model_validator(mode="after")
+    def validate_selection(self) -> ProductRuntimeCommandBody:
+        if self.command.operation == "START":
+            if self.command.execution_basis != self.execution_basis:
+                raise ValueError("START execution basis must match the explicit selection")
+        elif self.command.execution_basis is not None:
+            raise ValueError("STOP commands must not select an execution basis")
+        return self
+
+
 class ProductTaskResumeReceiptBody(BaseModel):
     """Public durable resume receipt; delivery state is not Task state."""
 
@@ -444,6 +476,7 @@ class ProductTaskSubmissionService:
         snapshot_selector: ProductTaskSnapshotSelector,
         runtime_head_reader: _ProductRuntimeHeadReader | None = None,
         expected_runtime_id: str | None = None,
+        runtime_controller_factory: ProductRuntimeControllerFactory | None = None,
         codex_verifier_factory: VerifierFactory | None = None,
         codex_login_port: CodexLoginPort | None = None,
     ) -> None:
@@ -466,6 +499,7 @@ class ProductTaskSubmissionService:
         self._snapshot_selector = snapshot_selector
         self._runtime_head_reader = runtime_head_reader
         self._expected_runtime_id = expected_runtime_id
+        self._runtime_controller_factory = runtime_controller_factory
         self._codex_verifier_factory = codex_verifier_factory
         self._codex_login_port: CodexLoginPort = codex_login_port or TerminalCommandLoginPort()
 
@@ -568,6 +602,7 @@ class ProductTaskSubmissionService:
                     else {
                         "state": owner.state,
                         "generation": owner.identity.generation,
+                        "execution_basis": owner.execution_basis,
                         "created_at": owner.created_at.isoformat().replace("+00:00", "Z"),
                         "updated_at": owner.updated_at.isoformat().replace("+00:00", "Z"),
                         "finished_at": (
@@ -577,9 +612,56 @@ class ProductTaskSubmissionService:
                         ),
                     }
                 ),
+                "start_command": _runtime_command_summary(head.start_command),
+                "stop_command": _runtime_command_summary(head.stop_command),
             }
         except Exception as error:
             raise _runtime_status_unavailable() from error
+
+    def runtime_command(self, body: ProductRuntimeCommandBody) -> dict[str, Any]:
+        """Execute one exact Product START/STOP through the existing process controller."""
+        reader = self._runtime_head_reader
+        expected_runtime_id = self._expected_runtime_id
+        factory = self._runtime_controller_factory
+        if reader is None or expected_runtime_id is None or factory is None:
+            raise ProductTaskApiError(
+                503,
+                "product_runtime_commands_unavailable",
+                "Product Runtime commands are not configured",
+            )
+        command = body.command
+        if command.runtime_id != expected_runtime_id:
+            raise ProductTaskApiError(
+                422, "invalid_request", "the Runtime command identity is invalid"
+            )
+        try:
+            self._resources.validate()
+            controller = factory(body.execution_basis)
+            if command.operation == "START":
+                result = controller.start(command)
+            else:
+                result = controller.stop(command)
+            self._resources.validate()
+            record = result.command
+            if record is not None and record.command != command:
+                raise ValueError("Runtime controller returned a different command")
+            inspection = result.inspection
+            return {
+                "command": None if record is None else _runtime_command_summary(record),
+                "execution_basis": body.execution_basis,
+                "inspection_status": inspection.status,
+                "lock_status": inspection.lock_status,
+                "spawned_candidate": result.spawned_candidate,
+                "wait_status": result.wait_status,
+            }
+        except ProductTaskApiError:
+            raise
+        except Exception as error:
+            raise ProductTaskApiError(
+                503,
+                "product_runtime_command_unresolved",
+                "the Runtime command result is unavailable or unresolved",
+            ) from error
 
     def list_projects(self) -> tuple[ProductProjectSummaryBody, ...]:
         """Read current metadata for the unique Projects bound to existing resources."""
@@ -1519,6 +1601,9 @@ def open_existing_product_task_submission_service(
             snapshot_selector=snapshot_selector,
             runtime_head_reader=commands,
             expected_runtime_id=runtime_id,
+            runtime_controller_factory=lambda execution_basis: _open_product_runtime_controller(
+                state_root, runtime_id, execution_basis
+            ),
             codex_verifier_factory=_codex_verifier_factory(resources),
         )
     except Exception as error:
@@ -1534,6 +1619,35 @@ def _codex_verifier_factory(resources: Any) -> VerifierFactory | None:
     if not isinstance(codex_binary, Path):
         return None
     return make_verifier_factory(codex_binary)
+
+
+def _open_product_runtime_controller(
+    state_root: Path,
+    runtime_id: str,
+    execution_basis: Literal["FIXED_FAKE_V1", "CODEX_PROCESS_BOUND_V1"],
+) -> _ProductRuntimeCommandController:
+    """Select only the explicitly requested Product execution basis."""
+    from agent_harness.runtime.product_process_controller import ProductRuntimeProcessController
+
+    composition = None
+    if execution_basis == "CODEX_PROCESS_BOUND_V1":
+        from agent_harness.runtime.product_live_composition import ProductLiveCodexComposition
+
+        composition = ProductLiveCodexComposition()
+    return ProductRuntimeProcessController(state_root, runtime_id, _offline_composition=composition)
+
+
+def _runtime_command_summary(record: Any) -> dict[str, Any] | None:
+    if record is None:
+        return None
+    command = record.command
+    return {
+        "command_id": command.command_id,
+        "execution_basis": command.execution_basis,
+        "operation": command.operation,
+        "outcome": record.outcome,
+        "target_generation": command.target_generation,
+    }
 
 
 def _unavailable() -> ProductTaskApiError:
@@ -1839,6 +1953,51 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
     async def get_product_runtime_status(request: Request) -> JSONResponse:
         status = await run_in_threadpool(_service(request).runtime_status)
         return JSONResponse(status, headers={"Cache-Control": "no-store"})
+
+    async def _run_product_runtime_command(
+        request: Request,
+        response: Response,
+        body: ProductRuntimeCommandBody,
+        operation: Literal["START", "STOP"],
+    ) -> dict[str, Any]:
+        if body.command.operation != operation:
+            raise ProductTaskApiError(
+                422, "invalid_request", "the Runtime command operation does not match its route"
+            )
+        result = await run_in_threadpool(_service(request).runtime_command, body)
+        response.headers["Cache-Control"] = "no-store"
+        return result
+
+    @router.post(
+        "/runtime/start",
+        summary="Start the Product Runtime with an explicit execution basis",
+        description=(
+            "Starts the existing Product Runtime using the exact immutable command. The caller "
+            "must explicitly select FIXED_FAKE_V1 or CODEX_PROCESS_BOUND_V1; the latter selects "
+            "the pinned live Codex composition and may dispatch Tasks."
+        ),
+    )
+    async def start_product_runtime(
+        request: Request,
+        response: Response,
+        body: ProductRuntimeCommandBody,
+    ) -> dict[str, Any]:
+        return await _run_product_runtime_command(request, response, body, "START")
+
+    @router.post(
+        "/runtime/stop",
+        summary="Stop the Product Runtime",
+        description=(
+            "Stops the generation named by the exact immutable command. The execution basis "
+            "selects which existing controller composition verifies the command."
+        ),
+    )
+    async def stop_product_runtime(
+        request: Request,
+        response: Response,
+        body: ProductRuntimeCommandBody,
+    ) -> dict[str, Any]:
+        return await _run_product_runtime_command(request, response, body, "STOP")
 
     @router.get(
         "/codex/profiles",

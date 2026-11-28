@@ -144,7 +144,7 @@ def test_product_runtime_status_response_is_strictly_validated() -> None:
     assert "recorded_owner: recordedOwner" in validator
 
 
-def test_product_runtime_page_uses_honest_recorded_state_and_disabled_controls() -> None:
+def test_product_runtime_page_uses_honest_recorded_state_and_explicit_controls() -> None:
     with TestClient(app) as client:
         script = client.get("/ui/app.js").text
 
@@ -171,10 +171,13 @@ def test_product_runtime_page_uses_honest_recorded_state_and_disabled_controls()
     assert "PRESENT" not in page
     assert "ABSENT" not in page
     assert "renderProductRuntimeControls()" in page
-    assert "keyed(button('Start Runtime', () => {}, '', true)" in controls
-    assert "keyed(button('Stop Runtime', () => {}, '', true)" in controls
-    assert "setAttribute('aria-describedby', 'product-runtime-command-reason')" in controls
-    assert "does not issue Runtime commands" in controls
+    assert "Fixed fake (offline)" in controls
+    assert "Codex (live)" in controls
+    assert "prepareProductRuntimeCommand('START')" in controls
+    assert "prepareProductRuntimeCommand('STOP')" in controls
+    assert "Retry exact command" in controls
+    assert "Codex live START may dispatch queued Tasks and consume provider quota." in controls
+    assert "command.ui." in controls
     assert "renderProductReviewDecisionPanel" not in page
     assert "loadProductRuntimeStatus" in page
     assert "role: 'alert'" in page
@@ -224,6 +227,7 @@ def test_product_runtime_reads_are_explicit_only_and_race_guarded() -> None:
     assert "if (enteredProductRuntimePage) loadProductRuntimeStatus();" in route
     assert "invalidateProductRuntimePageRequest();" in route
     assert "await api('/product/runtime/status')" in loader
+    assert "start_command" in loader and "stop_command" in loader
     assert "request === state.productRuntimeRequest" in loader
     assert loader.count("if (!productRuntimeContextIsCurrent(request)) return;") == 2
     assert "if (productRuntimeContextIsCurrent(request)) {" in loader

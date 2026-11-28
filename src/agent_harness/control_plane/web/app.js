@@ -16,6 +16,7 @@
   const productCancellationStorageKey = 'harness-ui-product-cancellation-v1';
   const productResumeStorageKey = 'harness-ui-product-resume-v1';
   const productReviewDecisionStorageKey = 'harness-ui-product-review-decision-v1';
+  const productRuntimeCommandStorageKey = 'harness-ui-product-runtime-command-v1';
   const productArtifactDownloadLimit = 16_777_216;
   const state = {
     theme: root.dataset.theme,
@@ -92,6 +93,12 @@
     productRuntimeError: null,
     productRuntimeLoading: false,
     productRuntimePageActive: false,
+    productRuntimeExecutionBasis: localStorageValue('harness-ui-product-runtime-basis') || 'FIXED_FAKE_V1',
+    productRuntimeCommandRecord: null,
+    productRuntimeCommandRecordError: null,
+    productRuntimeCommandStorageError: null,
+    productRuntimeCommandError: null,
+    productRuntimeCommandInFlight: false,
     profilesRequest: 0,
     profilesRoute: false,
     profilesData: null,
@@ -768,10 +775,27 @@
   ];
   const productRuntimeStatusKeys = [
     'journal_revision', 'last_generation', 'observed_at', 'recorded_owner', 'recovery_only', 'runtime_id',
+    'start_command', 'stop_command',
   ];
   const productRuntimeOwnerKeys = [
-    'created_at', 'finished_at', 'generation', 'state', 'updated_at',
+    'created_at', 'execution_basis', 'finished_at', 'generation', 'state', 'updated_at',
   ];
+  const productRuntimeCommandKeys = [
+    'command_id', 'execution_basis', 'operation', 'outcome', 'target_generation',
+  ];
+
+  function validateProductRuntimeCommandSummary(value, operation) {
+    if (value === null) return null;
+    if (!hasExactProductKeys(value, productRuntimeCommandKeys) ||
+        !validOpaqueProductId(value.command_id) || value.operation !== operation ||
+        !['PENDING', 'SUCCEEDED', 'REJECTED', 'FAILED', 'UNKNOWN'].includes(value.outcome) ||
+        !Number.isSafeInteger(value.target_generation) ||
+        value.target_generation < (operation === 'START' ? 0 : 1) ||
+        ![null, 'FIXED_FAKE_V1', 'CODEX_PROCESS_BOUND_V1', 'CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1'].includes(value.execution_basis)) {
+      throw new Error('The Product Runtime command status is invalid.');
+    }
+    return { ...value };
+  }
 
   function productRuntimeTimestamp(value) {
     if (typeof value !== 'string' || value.length > 64 ||
@@ -799,6 +823,7 @@
       if (!hasExactProductKeys(owner, productRuntimeOwnerKeys) ||
           !productRuntimeStates.includes(owner.state) ||
           !Number.isSafeInteger(owner.generation) || owner.generation < 1 ||
+          ![null, 'FIXED_FAKE_V1', 'CODEX_PROCESS_BOUND_V1', 'CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1'].includes(owner.execution_basis) ||
           owner.generation !== value.last_generation || created === null || updated === null ||
           created > updated || (owner.finished_at !== null && finished === null) ||
           (terminal && (finished === null || finished < created || finished > updated)) ||
@@ -808,6 +833,7 @@
       recordedOwner = {
         state: owner.state,
         generation: owner.generation,
+        execution_basis: owner.execution_basis,
         created_at: owner.created_at,
         updated_at: owner.updated_at,
         finished_at: owner.finished_at,
@@ -820,6 +846,8 @@
       last_generation: value.last_generation,
       recovery_only: value.recovery_only,
       recorded_owner: recordedOwner,
+      start_command: validateProductRuntimeCommandSummary(value.start_command, 'START'),
+      stop_command: validateProductRuntimeCommandSummary(value.stop_command, 'STOP'),
     };
   }
 
@@ -845,18 +873,214 @@
   function renderProductRuntimeControls() {
     const body = el('div', { className: 'runtime-summary' });
     const controls = el('div', { className: 'actions product-runtime-controls' });
-    const startUnavailable = keyed(button('Start Runtime', () => {}, '', true), 'product-runtime-start-unavailable');
-    const stopUnavailable = keyed(button('Stop Runtime', () => {}, '', true), 'product-runtime-stop-unavailable');
-    startUnavailable.setAttribute('aria-describedby', 'product-runtime-command-reason');
-    stopUnavailable.setAttribute('aria-describedby', 'product-runtime-command-reason');
-    controls.append(startUnavailable, stopUnavailable);
+    const mode = el('select', { id: 'product-runtime-execution-basis', 'aria-describedby': 'product-runtime-command-reason' });
+    mode.append(
+      el('option', { value: 'FIXED_FAKE_V1', text: 'Fixed fake (offline)' }),
+      el('option', { value: 'CODEX_PROCESS_BOUND_V1', text: 'Codex (live)' }),
+    );
+    mode.value = state.productRuntimeExecutionBasis;
+    mode.disabled = state.productRuntimeCommandInFlight || Boolean(state.productRuntimeCommandRecord);
+    mode.addEventListener('change', () => {
+      if (!['FIXED_FAKE_V1', 'CODEX_PROCESS_BOUND_V1'].includes(mode.value)) return;
+      state.productRuntimeExecutionBasis = mode.value;
+      try { localStorage.setItem('harness-ui-product-runtime-basis', mode.value); } catch (error) {}
+      renderKeepingFocus(app, renderRoute);
+    });
+    const unavailable = !state.productRuntimeStatus || Boolean(state.productRuntimeError) ||
+      state.productRuntimeLoading || state.productRuntimeCommandInFlight ||
+      Boolean(state.productRuntimeCommandRecord) || Boolean(state.productRuntimeCommandRecordError) ||
+      Boolean(state.productRuntimeCommandStorageError);
+    const start = keyed(button('Start Runtime', () => prepareProductRuntimeCommand('START'), 'primary', unavailable), 'product-runtime-start');
+    const owner = state.productRuntimeStatus && state.productRuntimeStatus.recorded_owner;
+    const stopAllowed = Boolean(owner && ['FIXED_FAKE_V1', 'CODEX_PROCESS_BOUND_V1'].includes(owner.execution_basis) &&
+      ['STARTING', 'RUNNING', 'STOPPING', 'RECOVERY_REQUIRED'].includes(owner.state));
+    const stop = keyed(button('Stop Runtime', () => prepareProductRuntimeCommand('STOP'), '', unavailable || !stopAllowed), 'product-runtime-stop');
+    body.append(el('label', { for: 'product-runtime-execution-basis', text: 'Execution mode for START' }));
+    controls.append(mode, start, stop);
     body.append(controls);
     body.append(el('p', {
       id: 'product-runtime-command-reason',
       className: 'help',
-      text: 'Start and Stop are unavailable here. This page reads recorded journal facts only and does not issue Runtime commands.',
+      text: state.productRuntimeExecutionBasis === 'CODEX_PROCESS_BOUND_V1' ?
+        'Codex live START may dispatch queued Tasks and consume provider quota. Selecting it is explicit; no live command is sent until Start Runtime is activated and confirmed.' :
+        'Fixed fake START is offline and may dispatch queued Tasks through the fake provider. STOP uses the existing owner command path. Journal status is recorded evidence, not process liveness.',
     }));
-    return card('Runtime controls unavailable', 'Read-only page', body);
+    if (state.productRuntimeCommandRecordError) body.append(el('p', {
+      className: 'inline-message error', role: 'alert', text: state.productRuntimeCommandRecordError,
+    }));
+    if (state.productRuntimeCommandStorageError) body.append(el('p', {
+      className: 'inline-message error', role: 'alert', text: state.productRuntimeCommandStorageError,
+    }));
+    if (state.productRuntimeCommandError) body.append(el('p', {
+      className: 'inline-message warning', role: 'status', text: state.productRuntimeCommandError,
+    }));
+    const record = state.productRuntimeCommandRecord;
+    if (record) {
+      const outcome = record.outcome || 'UNKNOWN';
+      body.append(el('p', {
+        className: 'inline-message ' + (record.state === 'FAILED' ? 'error' : 'warning'),
+        role: record.state === 'FAILED' ? 'alert' : 'status',
+        text: record.operation + ' command ' + outcome.toLowerCase().replaceAll('_', ' ') +
+          (record.state === 'PENDING' ? '. Retry uses the exact saved command and selection.' : '.'),
+      }));
+      const receiptActions = [];
+      if (record.state === 'PENDING') receiptActions.push(
+        keyed(button('Retry exact command', () => sendProductRuntimeCommand(record)), 'product-runtime-command-retry'),
+      );
+      if (record.state !== 'PENDING') receiptActions.push(
+        keyed(button('Close command receipt', clearProductRuntimeCommandRecord, '', state.productRuntimeCommandInFlight), 'product-runtime-command-close'),
+      );
+      body.append(el('div', { className: 'actions' }, receiptActions));
+    }
+    return card('Runtime controls', 'Explicit Product command', body);
+  }
+
+  function prepareProductRuntimeCommand(operation) {
+    if (state.productRuntimeCommandRecord || state.productRuntimeCommandInFlight ||
+        state.productRuntimeCommandRecordError || state.productRuntimeCommandStorageError ||
+        !state.productRuntimeStatus || state.productRuntimeError) return;
+    const owner = state.productRuntimeStatus.recorded_owner;
+    const executionBasis = operation === 'START' ? state.productRuntimeExecutionBasis :
+      (owner && owner.execution_basis) || state.productRuntimeExecutionBasis;
+    if (operation === 'START' && executionBasis === 'CODEX_PROCESS_BOUND_V1' &&
+        !window.confirm('Start Product Runtime with pinned live Codex? This may dispatch queued Tasks and consume provider quota.')) return;
+    if (operation === 'STOP' &&
+        !window.confirm('Stop the recorded Product Runtime generation? The owner will interrupt and drain active work.')) return;
+    if (!window.crypto || typeof window.crypto.randomUUID !== 'function') {
+      state.productRuntimeCommandError = 'This browser cannot create a safe Runtime command ID.';
+      renderKeepingFocus(app, renderRoute);
+      return;
+    }
+    const now = new Date();
+    const command = {
+      command_id: 'command.ui.' + window.crypto.randomUUID().replaceAll('-', ''),
+      runtime_id: state.productRuntimeStatus.runtime_id,
+      actor_ref: 'actor.local-ui',
+      operation,
+      target_generation: state.productRuntimeStatus.last_generation,
+      requested_at: now.toISOString(),
+      deadline: new Date(now.getTime() + 30000).toISOString(),
+    };
+    if (operation === 'START') command.execution_basis = executionBasis;
+    const record = { command, execution_basis: executionBasis, operation, outcome: null, state: 'PENDING' };
+    if (saveProductRuntimeCommandRecord(record)) sendProductRuntimeCommand(state.productRuntimeCommandRecord);
+  }
+
+  function validateStoredProductRuntimeCommand(value) {
+    if (!isPlainProductObject(value) || !['START', 'STOP'].includes(value.operation) ||
+        !['FIXED_FAKE_V1', 'CODEX_PROCESS_BOUND_V1'].includes(value.execution_basis) ||
+        !['PENDING', 'CONFIRMED', 'FAILED'].includes(value.state) ||
+        !(value.outcome === null || ['PENDING', 'SUCCEEDED', 'REJECTED', 'FAILED', 'UNKNOWN'].includes(value.outcome)) ||
+        !isPlainProductObject(value.command) || !validOpaqueProductId(value.command.command_id) ||
+        !validOpaqueProductId(value.command.runtime_id) || !validOpaqueProductId(value.command.actor_ref) ||
+        value.command.operation !== value.operation || !Number.isSafeInteger(value.command.target_generation) ||
+        value.command.target_generation < (value.operation === 'START' ? 0 : 1) ||
+        productRuntimeTimestamp(value.command.requested_at) === null ||
+        productRuntimeTimestamp(value.command.deadline) === null ||
+        (value.operation === 'START' && value.command.execution_basis !== value.execution_basis) ||
+        (value.operation === 'STOP' && Object.prototype.hasOwnProperty.call(value.command, 'execution_basis'))) {
+      throw new Error('Saved Runtime command is invalid.');
+    }
+    return { ...value, command: { ...value.command } };
+  }
+
+  function restoreProductRuntimeCommandRecord() {
+    state.productRuntimeCommandRecordError = null;
+    state.productRuntimeCommandStorageError = null;
+    try {
+      const serialized = sessionStorage.getItem(productRuntimeCommandStorageKey);
+      state.productRuntimeCommandRecord = serialized === null ? null :
+        validateStoredProductRuntimeCommand(JSON.parse(serialized));
+    } catch (error) {
+      state.productRuntimeCommandRecordError = 'Saved Runtime command data is invalid. New commands are disabled to protect its identity.';
+      state.productRuntimeCommandRecord = null;
+    }
+  }
+
+  function saveProductRuntimeCommandRecord(record) {
+    try {
+      const validated = validateStoredProductRuntimeCommand(record);
+      const serialized = JSON.stringify(validated);
+      sessionStorage.setItem(productRuntimeCommandStorageKey, serialized);
+      if (sessionStorage.getItem(productRuntimeCommandStorageKey) !== serialized) throw new Error('storage mismatch');
+      state.productRuntimeCommandRecord = validated;
+      state.productRuntimeCommandRecordError = null;
+      state.productRuntimeCommandStorageError = null;
+      renderKeepingFocus(app, renderRoute);
+      return true;
+    } catch (error) {
+      state.productRuntimeCommandStorageError = 'The exact Runtime command could not be confirmed in this tab. No command was sent.';
+      return false;
+    }
+  }
+
+  function clearProductRuntimeCommandRecord() {
+    try {
+      sessionStorage.removeItem(productRuntimeCommandStorageKey);
+      state.productRuntimeCommandRecord = null;
+      state.productRuntimeCommandRecordError = null;
+      state.productRuntimeCommandStorageError = null;
+      state.productRuntimeCommandError = null;
+      renderKeepingFocus(app, renderRoute);
+      return true;
+    } catch (error) {
+      state.productRuntimeCommandStorageError = 'Tab storage could not clear the Runtime command receipt.';
+      return false;
+    }
+  }
+
+  function applyProductRuntimeCommandOutcome(record, outcome) {
+    if (!record || !['PENDING', 'SUCCEEDED', 'REJECTED', 'FAILED', 'UNKNOWN'].includes(outcome)) return;
+    const next = { ...record, outcome, state: outcome === 'SUCCEEDED' ? 'CONFIRMED' :
+      ['REJECTED', 'FAILED'].includes(outcome) ? 'FAILED' : 'PENDING' };
+    saveProductRuntimeCommandRecord(next);
+  }
+
+  async function sendProductRuntimeCommand(record) {
+    if (state.productRuntimeCommandInFlight || !record) return;
+    try {
+      validateStoredProductRuntimeCommand(record);
+      if (sessionStorage.getItem(productRuntimeCommandStorageKey) !== JSON.stringify(record)) {
+        state.productRuntimeCommandStorageError = 'The exact Runtime command is not saved in this tab. No retry was sent.';
+        renderKeepingFocus(app, renderRoute);
+        return;
+      }
+    } catch (error) {
+      state.productRuntimeCommandStorageError = 'Tab storage could not verify the exact Runtime command. No retry was sent.';
+      renderKeepingFocus(app, renderRoute);
+      return;
+    }
+    state.productRuntimeCommandInFlight = true;
+    state.productRuntimeCommandError = null;
+    renderKeepingFocus(app, renderRoute);
+    try {
+      const response = await api('/product/runtime/' + record.operation.toLowerCase(), {
+        method: 'POST',
+        body: { command: record.command, execution_basis: record.execution_basis },
+      });
+      const summary = validateProductRuntimeCommandSummary(response.command, record.operation);
+      if (summary && (summary.command_id !== record.command.command_id ||
+          summary.target_generation !== record.command.target_generation ||
+          summary.execution_basis !== (record.operation === 'START' ? record.execution_basis : null) ||
+          response.execution_basis !== record.execution_basis)) {
+        throw new Error('The Runtime command response did not match the saved request.');
+      }
+      applyProductRuntimeCommandOutcome(record, summary ? summary.outcome : 'UNKNOWN');
+      state.productRuntimeCommandError = response.wait_status === 'TIMED_OUT' ?
+        'The controller wait timed out. Refresh status or retry the exact command; do not create a replacement.' : null;
+      await loadProductRuntimeStatus();
+    } catch (error) {
+      if (Number.isInteger(error.status) && error.status >= 400 && error.status < 500) {
+        state.productRuntimeCommandError = 'The Runtime command was refused: ' + describeError(error);
+        applyProductRuntimeCommandOutcome(record, 'REJECTED');
+      } else {
+        state.productRuntimeCommandError = 'The command response is unavailable. Its outcome may be unknown; retry keeps the exact saved command.';
+        applyProductRuntimeCommandOutcome(record, 'UNKNOWN');
+      }
+    } finally {
+      state.productRuntimeCommandInFlight = false;
+      renderKeepingFocus(app, renderRoute);
+    }
   }
 
   function renderProductRuntimeReviewNotice() {
@@ -886,7 +1110,7 @@
     app.append(heading(
       'Runtime',
       'Recorded Runtime state',
-      'This page reads the Product Runtime control journal. It does not inspect processes or issue commands.',
+      'This page reads recorded Product Runtime facts and can issue the explicitly selected START or STOP command.',
       refresh,
     ));
     const region = el('section', {
@@ -917,10 +1141,13 @@
       fact('Recovery-only journal flag', status.recovery_only ? 'Yes' : 'No');
       if (status.recorded_owner) {
         fact('Recorded owner generation', status.recorded_owner.generation);
+        fact('Recorded execution basis', status.recorded_owner.execution_basis || 'Unknown');
         fact('Owner recorded at', status.recorded_owner.created_at);
         fact('Owner last updated', status.recorded_owner.updated_at);
         fact('Owner finished at', status.recorded_owner.finished_at || 'Not finished in the journal');
       }
+      if (status.start_command) fact('Latest START command', status.start_command.outcome.toLowerCase());
+      if (status.stop_command) fact('Latest STOP command', status.stop_command.outcome.toLowerCase());
       body.append(el('p', { className: 'inline-message warning', role: 'note', text: 'The journal read time is not a heartbeat. Recorded state may differ from current process state.' }));
       region.append(card('Product Runtime journal', 'Recorded facts', body));
     } else {
@@ -949,6 +1176,15 @@
       const status = validateProductRuntimeStatus(response);
       if (!productRuntimeContextIsCurrent(request)) return;
       state.productRuntimeStatus = status;
+      const record = state.productRuntimeCommandRecord;
+      if (record) {
+        const currentCommand = record.operation === 'START' ? status.start_command : status.stop_command;
+        if (currentCommand && currentCommand.command_id === record.command.command_id &&
+            currentCommand.target_generation === record.command.target_generation &&
+            currentCommand.execution_basis === (record.operation === 'START' ? record.execution_basis : null)) {
+          applyProductRuntimeCommandOutcome(record, currentCommand.outcome);
+        }
+      }
     } catch (error) {
       if (!productRuntimeContextIsCurrent(request)) return;
       state.productRuntimeError = error && error.status === 503 ?
@@ -3706,6 +3942,7 @@
       restoreProductCancellationRecord();
       restoreProductResumeRecord();
       restoreProductReviewDecisionRecord();
+      restoreProductRuntimeCommandRecord();
       if (!state.productProjects.some(item => item.project_id === state.productProjectId)) {
         state.productProjectId = state.productProjects[0] ? state.productProjects[0].project_id : '';
       }

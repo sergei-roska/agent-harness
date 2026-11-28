@@ -20,7 +20,7 @@ LAUNCHER = ROOT / "launcher.sh"
 BASH = "/bin/bash"
 
 
-def test_control_plane_reports_liveness_and_unavailable_runtime() -> None:
+def test_control_plane_reports_liveness_and_product_configuration() -> None:
     with TestClient(app) as client:
         health = client.get("/health")
         docs = client.get("/docs")
@@ -31,7 +31,7 @@ def test_control_plane_reports_liveness_and_unavailable_runtime() -> None:
     assert health.json() == {
         "status": "ok",
         "service": "agent-harness-control-plane",
-        "product_runtime": {"available": False, "status": "not_implemented"},
+        "product_runtime": {"available": False, "status": "not_configured"},
     }
     assert docs.status_code == 200
     assert "Swagger UI" in docs.text
@@ -173,7 +173,7 @@ def test_launcher_starts_from_other_directory_and_shuts_down(tmp_path: Path) -> 
     )
     try:
         health = _wait_for_health(port, process)
-        assert health["product_runtime"] == {"available": False, "status": "not_implemented"}
+        assert health["product_runtime"] == {"available": False, "status": "not_configured"}
         opener = build_opener(ProxyHandler({}))
         with opener.open(f"http://127.0.0.1:{port}/", timeout=3) as response:
             assert response.status == 200
@@ -251,7 +251,7 @@ def test_launcher_serves_the_fixture_api_for_an_explicit_root(tmp_path: Path) ->
     )
     try:
         health = _wait_for_health(port, process)
-        assert health["product_runtime"] == {"available": False, "status": "not_implemented"}
+        assert health["product_runtime"] == {"available": False, "status": "not_configured"}
         opener = build_opener(ProxyHandler({}))
         base = f"http://127.0.0.1:{port}/api/v1"
         with opener.open(f"{base}/status", timeout=5) as response:

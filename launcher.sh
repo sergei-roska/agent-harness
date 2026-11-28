@@ -13,8 +13,8 @@ Start the local Agent Harness Control Plane bootstrap.
                                  directory is created (mode 0700); an existing one is
                                  only validated. Without it only /api/v1/status answers.
   --product-state-root ABSOLUTE_PATH
-                                 Enable the queue-only Product submission API using an
-                                 existing Product Runtime root. It is never created or migrated.
+                                 Enable the Product API using an existing Product Runtime root.
+                                 It is never created or migrated.
   --product-runtime-id ID        Product Runtime identity for the existing root.
   --product-snapshot-binding PROJECT:REVISION:SNAPSHOT
                                  Server-owned existing snapshot binding; repeat per Project.
@@ -22,9 +22,10 @@ Start the local Agent Harness Control Plane bootstrap.
 
 UI is available at /ui/. The root redirects to it. Health is at /health, APIs are
 under /api/v1/, and API docs are at /docs. Fixture and Product roots cannot be enabled
-together. Product mode only queues submissions; it does not start Runtime or dispatch.
-Product resources must already exist and have the selected snapshots bound to exact Project
-revisions. The server never starts a provider, so it may run next to a live Product owner.
+together. Product mode queues submissions and exposes explicit Runtime START/STOP controls.
+START defaults to Fixed fake (offline); selecting Codex (live) is separate and confirmed because
+it may dispatch queued Tasks and consume provider quota. Product resources must already exist and
+have the selected snapshots bound to exact Project revisions. Ordinary status reads start no provider.
 EOF
 }
 
