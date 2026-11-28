@@ -296,3 +296,65 @@ async def test_reviewer_report_lost_ack_recovers_without_duplicate_work(
         assert artifact_ids.count(artifact_id) == 1
         assert task_ids.count(artifact_id) == 1
     assert env.head().review is None
+
+
+async def test_lost_ack_rework_handoff_recovers_without_duplicate_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path, limits=LIMITS, reviewer=True)
+    await submit(env)
+    developer(env, 1)
+    reviewer(env, "REJECT")
+    write_bundle = env.execution_store.write_run_bundle
+
+    def lose_ack(request: Any) -> Any:
+        receipt = write_bundle(request)
+        if any(
+            artifact.artifact_id == "artifact.handoff.to_developer.1"
+            for artifact in request.bundle.artifacts
+        ):
+            raise LostAck
+        return receipt
+
+    monkeypatch.setattr(env.execution_store, "write_run_bundle", lose_ack)
+    with pytest.raises(LostAck):
+        await env.runner.run(env.key())
+    monkeypatch.setattr(env.execution_store, "write_run_bundle", write_bundle)
+
+    handoff_bytes = stored(env, "artifact.handoff.to_developer.1")
+    handoff = decode_document(HandoffDocument, handoff_bytes)
+    steps = env.bundle().steps
+    assert step_agents(env) == ["agent.alpha", "agent.rev", "agent.alpha"]
+    assert steps[-1].step_id == handoff.target_step_id
+    assert steps[-1].state == "PENDING"
+    replayed = replay(env, handoff)
+    assert replayed.replayed and replayed.step.step_id == handoff.target_step_id
+    assert len(env.bundle().steps) == 3
+    assert len(env.contexts) == len(env.bundle().attempts) == 2
+    reviewer_attempt = env.bundle().attempts[1]
+    invocation = env.invocation_store.get_invocation_for_attempt(
+        env.bundle().run.scope, reviewer_attempt.attempt_id
+    )
+    assert invocation is not None
+
+    developer(env, 2)
+    reviewer(env, "APPROVE")
+    restarted = env.new_runner()
+    assert restarted is not env.runner
+    assert (await restarted.run(env.key())).status == "WAITING_FOR_APPROVAL"
+    assert step_agents(env) == ["agent.alpha", "agent.rev", "agent.alpha", "agent.rev"]
+    assert env.bundle().steps[2].step_id == handoff.target_step_id
+    assert len(env.contexts) == len(env.bundle().attempts) == 4
+    assert (
+        env.invocation_store.get_invocation_for_attempt(
+            env.bundle().run.scope, reviewer_attempt.attempt_id
+        )
+        == invocation
+    )
+    assert stored(env, "artifact.handoff.to_developer.1") == handoff_bytes
+    artifact_ids = [artifact.artifact_id for artifact in env.bundle().artifacts]
+    task_ids = [ref.artifact_id for ref in env.head().task.validation_artifact_refs]
+    assert artifact_ids.count("artifact.handoff.to_developer.1") == 1
+    assert task_ids.count("artifact.handoff.to_developer.1") == 1
+    assert artifact_ids.count("artifact.reviewer_report.1") == 1
+    assert env.head().review is None
