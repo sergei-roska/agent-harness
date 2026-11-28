@@ -376,7 +376,129 @@ async def test_caller_cancellation_after_reviewer_receipt_recovers_without_redis
     assert env.head() == task_after_recovery
     assert len(env.contexts) == 2 and not env.factory_queue
 
-    restarted = env.new_runner()
+
+async def test_stop_during_admitted_reviewer_attempt_defers_report_until_fresh_admission(
+    tmp_path: Path,
+) -> None:
+    from agent_harness.core.product_dispatch import GenerationDispatchHandoff
+    from agent_harness.providers.base import DispatchHandoffResult
+
+    env = make_env(tmp_path, limits=LIMITS, reviewer=True)
+    await submit(env)
+    developer(env, 1)
+    reviewer(env, "APPROVE")
+    reviewer_started = asyncio.Event()
+    settle_reviewer = asyncio.Event()
+
+    class StopAwareScriptedAdapter:
+        def __init__(self, adapter: Any, *, reviewer_attempt: bool = False) -> None:
+            self._adapter = adapter
+            self._reviewer_attempt = reviewer_attempt
+            self.capabilities = adapter.capabilities
+
+        async def execute(
+            self,
+            request: Any,
+            snapshot: Any,
+            attempt: Any,
+            *,
+            cancellation: asyncio.Event | None = None,
+            authorizer: Any = None,
+            actions: tuple[Any, ...] = (),
+            dispatch_handoff: Any = None,
+        ) -> Any:
+            assert dispatch_handoff is not None
+
+            async def acknowledge_request() -> DispatchHandoffResult:
+                return DispatchHandoffResult(status="ACKNOWLEDGED", value=None)
+
+            handoff_receipt = await dispatch_handoff(acknowledge_request)
+            assert handoff_receipt.status == "ACKNOWLEDGED"
+            if self._reviewer_attempt:
+                reviewer_started.set()
+                await settle_reviewer.wait()
+            return await self._adapter.execute(
+                request,
+                snapshot,
+                attempt,
+                cancellation=cancellation,
+                authorizer=authorizer,
+                actions=actions,
+            )
+
+    developer_factory, reviewer_factory = env.factory_queue
+    env.factory_queue[:] = [
+        lambda context: StopAwareScriptedAdapter(developer_factory(context)),
+        lambda context: StopAwareScriptedAdapter(reviewer_factory(context), reviewer_attempt=True),
+    ]
+    dispatch = GenerationDispatchHandoff("generation.one", handoff_timeout_seconds=2)
+    cancellation = asyncio.Event()
+    env.runner = env.new_runner(
+        dispatch_handoff=dispatch,
+        dispatch_generation="generation.one",
+    )
+    active = asyncio.create_task(env.runner.run(env.key(), cancellation=cancellation))
+    await asyncio.wait_for(reviewer_started.wait(), timeout=5)
+
+    reviewer_attempt = env.bundle().attempts[-1]
+    assert reviewer_attempt.agent_id == "agent.rev"
+    inflight = env.invocation_store.get_invocation_for_attempt(
+        env.bundle().run.scope, reviewer_attempt.attempt_id
+    )
+    assert inflight is not None and inflight.phase == "DISPATCHED" and inflight.receipt is None
+    assert env.head().task.state == "RUNNING" and env.head().review is None
+
+    stop_committed = False
+
+    async def commit_stop() -> None:
+        nonlocal stop_committed
+        stop_committed = True
+        cancellation.set()
+
+    await dispatch.stop("generation.one", commit_stop)
+    assert stop_committed and cancellation.is_set() and not settle_reviewer.is_set()
+    settle_reviewer.set()
+    outcome = await active
+
+    assert outcome.status == "DISPATCH_FENCED"
+    bundle = env.bundle()
+    retained = env.invocation_store.get_invocation_for_attempt(
+        bundle.run.scope, reviewer_attempt.attempt_id
+    )
+    assert retained is not None and retained.phase == "RECEIVED" and retained.receipt is not None
+    assert len(bundle.attempts) == 2
+    assert len(bundle.steps) == 2
+    assert [step.state for step in bundle.steps] == ["COMPLETED", "COMPLETED"]
+    assert step_agents(env) == ["agent.alpha", "agent.rev"]
+    assert not any(
+        artifact.artifact_id == "artifact.reviewer_report.1" for artifact in bundle.artifacts
+    )
+    assert not any(
+        artifact.artifact_id.startswith("artifact.handoff.to_developer.")
+        for artifact in bundle.artifacts
+    )
+    assert env.head().task.state == "RUNNING" and env.head().review is None
+    assert len(env.contexts) == 2 and not env.factory_queue
+
+    repeated = await env.new_runner(
+        dispatch_handoff=dispatch,
+        dispatch_generation="generation.one",
+    ).run(env.key(), cancellation=cancellation)
+    assert repeated.status == "DISPATCH_FENCED"
+    assert env.bundle() == bundle
+    assert (
+        env.invocation_store.get_invocation_for_attempt(
+            bundle.run.scope, reviewer_attempt.attempt_id
+        )
+        == retained
+    )
+    assert len(env.contexts) == 2 and not env.factory_queue
+
+    fresh_dispatch = GenerationDispatchHandoff("generation.two", handoff_timeout_seconds=2)
+    restarted = env.new_runner(
+        dispatch_handoff=fresh_dispatch,
+        dispatch_generation="generation.two",
+    )
     assert (await restarted.run(env.key())).status == "WAITING_FOR_APPROVAL"
     bundle_after = env.bundle()
     assert step_agents(env) == ["agent.alpha", "agent.rev"]
@@ -389,6 +511,50 @@ async def test_caller_cancellation_after_reviewer_receipt_recovers_without_redis
     request = decode_document(ReviewRequestDocument, stored(env, "artifact.review_request.1"))
     report = decode_document(ReviewerReportDocument, stored(env, "artifact.reviewer_report.1"))
     reviewer_step = bundle_after.steps[1]
+    assert report.verdict == "APPROVE"
+    assert report.request_artifact_id == "artifact.review_request.1"
+    assert report.request_sha256 == next(
+        artifact.content_sha256
+        for artifact in bundle_after.artifacts
+        if artifact.artifact_id == "artifact.review_request.1"
+    )
+    assert report.result == request.result
+    assert report.reviewer_step_id == reviewer_step.step_id
+    assert report.reviewer_attempt_id == reviewer_attempt.attempt_id
+    assert not any(
+        artifact.artifact_id.startswith("artifact.handoff.to_developer.")
+        for artifact in bundle_after.artifacts
+    )
+    assert (
+        sum(
+            artifact.artifact_id == "artifact.reviewer_report.1"
+            for artifact in bundle_after.artifacts
+        )
+        == 1
+    )
+    assert (
+        sum(
+            reference.artifact_id == "artifact.reviewer_report.1"
+            for reference in env.head().task.validation_artifact_refs
+        )
+        == 1
+    )
+    assert (
+        env.invocation_store.get_invocation_for_attempt(
+            bundle_after.run.scope, reviewer_attempt.attempt_id
+        )
+        == retained
+    )
+
+    task_after_projection = env.head()
+    repeated_fresh = await env.new_runner(
+        dispatch_handoff=fresh_dispatch,
+        dispatch_generation="generation.two",
+    ).run(env.key())
+    assert repeated_fresh.status == "WAITING_FOR_APPROVAL"
+    assert env.bundle() == bundle_after
+    assert env.head() == task_after_projection
+    assert len(env.contexts) == 2 and not env.factory_queue
     assert report.verdict == "APPROVE"
     assert report.request_artifact_id == "artifact.review_request.1"
     assert report.request_sha256 == next(
