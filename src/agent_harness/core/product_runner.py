@@ -724,14 +724,21 @@ class ProductRunner(ReviewerWorkflowMixin):
         if scope is None:
             raise RunnerConflict("a non-PENDING Product Task has no selected Run")
         stored = await self._bundle(scope)
-        if stored.bundle.run.state in _TERMINAL:
-            if stored.bundle.run.state == "COMPLETED" and head.review is None:
+        bundle = stored.bundle
+        if self._workflow_enabled(bundle.snapshot):
+            await self._admitted(
+                lease,
+                generation,
+                lambda: self._reconcile_workflow_artifacts_for_cancellation(key, head, stored),
+            )
+            head = await self._head(key)
+        if bundle.run.state in _TERMINAL:
+            if bundle.run.state == "COMPLETED" and head.review is None:
                 raise RunnerConflict("a COMPLETED Run has no retained review decision")
             result = await self._admitted(lease, generation, lambda: self._close(key, head))
             self._cancellation_parked.pop(parked_key, None)
             return ProductTaskCancellationResult(status="CLOSED", task_state=result.task_state)
 
-        bundle = stored.bundle
         if any(item.outcome not in _KNOWN_OUTCOMES for item in bundle.attempts):
             latest = await self._head(key)
             self._cancellation_parked[parked_key] = await self._product_cancellation_basis(key)

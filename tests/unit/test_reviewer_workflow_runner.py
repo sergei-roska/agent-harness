@@ -463,3 +463,118 @@ async def test_revoked_reviewer_cannot_dispatch_pending_handoff_after_restart(
     assert (
         sum(ref.artifact_id == handoff_id for ref in env.head().task.validation_artifact_refs) == 1
     )
+
+
+@pytest.mark.parametrize("bad_bytes", [None, b"corrupt"])
+async def test_cancellation_after_rework_handoff_prevents_rework_after_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_bytes: bytes | None
+) -> None:
+    from agent_harness.contracts import ProductTaskCancellationRequest
+    from agent_harness.core import product_runner
+    from agent_harness.core.reviewer_derivation import WorkflowRecovering
+    from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
+    from agent_harness.state import SQLiteProductTaskCancellationStore
+
+    env = make_env(tmp_path, limits=LIMITS, reviewer=True)
+    await submit(env)
+    developer(env, 1)
+    reviewer(env, "REJECT")
+    write_bundle = env.execution_store.write_run_bundle
+    handoff_id = "artifact.handoff.to_developer.1"
+    report_id = "artifact.reviewer_report.1"
+
+    def interrupt_after_handoff(request: Any) -> Any:
+        receipt = write_bundle(request)
+        if any(artifact.artifact_id == handoff_id for artifact in request.bundle.artifacts):
+            raise LostAck
+        return receipt
+
+    monkeypatch.setattr(env.execution_store, "write_run_bundle", interrupt_after_handoff)
+    with pytest.raises(LostAck):
+        await env.runner.run(env.key())
+    monkeypatch.setattr(env.execution_store, "write_run_bundle", write_bundle)
+
+    before = env.bundle()
+    handoff_bytes = stored(env, handoff_id)
+    handoff = decode_document(HandoffDocument, handoff_bytes)
+    report_bytes = stored(env, report_id)
+    assert decode_document(ReviewerReportDocument, report_bytes).verdict == "REJECT"
+    assert step_agents(env) == ["agent.alpha", "agent.rev", "agent.alpha"]
+    assert before.steps[-1].step_id == handoff.target_step_id
+    assert before.steps[-1].state == "PENDING"
+    assert len(before.attempts) == len(env.contexts) == 2
+    reviewer_attempt = before.attempts[-1]
+    invocation = env.invocation_store.get_invocation_for_attempt(
+        before.run.scope, reviewer_attempt.attempt_id
+    )
+    assert invocation is not None and invocation.receipt is not None
+    store = SQLiteProductTaskCancellationStore.initialize(tmp_path / "cancellations.sqlite")
+    request = ProductTaskCancellationRequest(
+        project_id=env.key().project_id, task_id=env.key().task_id, client_request_id="cancel.one"
+    )
+    retained = store.register(request.canonical_request_json.encode("ascii"))
+    gate = ProductProcessUseGate("7")
+    runner = env.new_runner(process_use_gate=gate, process_use_generation="7")
+    read_artifact = env.content_store.read_artifact
+
+    def missing_handoff(record: Any) -> Any:
+        if record.artifact_id == handoff_id:
+            return bad_bytes
+        return read_artifact(record)
+
+    monkeypatch.setattr(env.content_store, "read_artifact", missing_handoff)
+    with pytest.raises(WorkflowRecovering, match="cannot be read and verified"):
+        await runner.cancel_task(retained, env.key(), store, owner_generation=7)
+    monkeypatch.setattr(env.content_store, "read_artifact", read_artifact)
+    assert env.head().task.state == "RUNNING"
+    assert env.bundle().run.state == "RUNNING"
+    assert env.bundle().steps[-1].state == "PENDING"
+    assert len(env.contexts) == 2
+
+    end_run: Any = getattr(product_runner, "end_product_run")
+
+    def interrupt_projection(*_args: Any, **_kwargs: Any) -> Any:
+        raise LostAck
+
+    monkeypatch.setattr(product_runner, "end_product_run", interrupt_projection)
+    with pytest.raises(LostAck):
+        await runner.cancel_task(retained, env.key(), store, owner_generation=7)
+    monkeypatch.setattr(product_runner, "end_product_run", end_run)
+    assert env.bundle().steps[-1].state == "CANCELLED"
+    assert env.bundle().run.state == "RUNNING"
+    monkeypatch.setattr(env.content_store, "read_artifact", missing_handoff)
+    with pytest.raises(WorkflowRecovering, match="cannot be read and verified"):
+        await runner.cancel_task(retained, env.key(), store, owner_generation=7)
+    monkeypatch.setattr(env.content_store, "read_artifact", read_artifact)
+    assert env.bundle().run.state == "RUNNING"
+    result = await runner.cancel_task(retained, env.key(), store, owner_generation=7)
+
+    assert result.status == "CLOSED" and result.task_state == "CANCELLED"
+    assert env.head().task.state == "CANCELLED" and env.head().closure is not None
+    after = env.bundle()
+    assert after.run.state == "CANCELLED" and after.steps[-1].state == "CANCELLED"
+    assert after.steps[-1].step_id == handoff.target_step_id
+    assert after.attempts == before.attempts
+    assert [context.agent.agent_id for context in env.contexts] == ["agent.alpha", "agent.rev"]
+    assert env.invocation_store.get_invocation_for_attempt(after.run.scope, "attempt.3.1") is None
+    assert (
+        env.invocation_store.get_invocation_for_attempt(
+            after.run.scope, reviewer_attempt.attempt_id
+        )
+        == invocation
+    )
+    assert stored(env, report_id) == report_bytes and stored(env, handoff_id) == handoff_bytes
+    for artifact_id in (report_id, handoff_id):
+        assert sum(item.artifact_id == artifact_id for item in after.artifacts) == 1
+        assert (
+            sum(ref.artifact_id == artifact_id for ref in env.head().task.validation_artifact_refs)
+            == 1
+        )
+
+    assert (await runner.cancel_task(retained, env.key(), store, owner_generation=7)).status == (
+        "UNCHANGED"
+    )
+    restarted = env.new_runner(process_use_gate=gate, process_use_generation="7")
+    assert (await restarted.run(env.key())).status == "CLOSED"
+    assert env.bundle() == after
+    assert len(env.contexts) == 2

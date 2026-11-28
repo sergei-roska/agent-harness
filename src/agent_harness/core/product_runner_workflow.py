@@ -38,6 +38,7 @@ from agent_harness.contracts.reviewer_artifacts import (
     diagnostic_artifact_id,
     encode_document,
     handoff_artifact_id,
+    is_workflow_artifact_id,
     report_artifact_id,
     request_artifact_id,
     result_artifact_id,
@@ -202,6 +203,28 @@ class ReviewerWorkflowMixin:
                 task=head, bundle=bundle, read_artifact=read, invocation_for=invocation_for
             ),
         )
+
+    async def _reconcile_workflow_artifacts_for_cancellation(
+        self, key: TaskKey, head: StoredTaskRecord, stored: StoredExecutionBundle
+    ) -> None:
+        """Verify retained workflow facts and declare missing validation references only."""
+        bundle = stored.bundle
+        declared = {*head.task.result_artifact_refs, *head.task.validation_artifact_refs}
+        missing = tuple(
+            ArtifactReference(artifact_id=item.artifact_id, scope=item.scope)
+            for item in bundle.artifacts
+            if is_workflow_artifact_id(item.artifact_id)
+            and ArtifactReference(artifact_id=item.artifact_id, scope=item.scope) not in declared
+        )
+        if not any(is_workflow_artifact_id(item.artifact_id) for item in bundle.artifacts):
+            return
+        derivation = await self._derive(head, bundle)
+        if any(reference.artifact_id.startswith("artifact.result") for reference in missing):
+            raise RunnerConflict("a Developer result is not declared by the Task")
+        if set(derivation.undeclared) != set(missing):
+            raise RunnerConflict("workflow artifact references changed during cancellation")
+        if missing:
+            await self._declare(key, bundle, missing)
 
     async def _declare(
         self, key: TaskKey, bundle: ExecutionBundle, references: tuple[ArtifactReference, ...]

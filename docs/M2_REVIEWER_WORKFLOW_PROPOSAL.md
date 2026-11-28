@@ -108,9 +108,12 @@ history:
    rejected result. A Reviewer-to-Developer handoff requires a valid REJECT report against the current Developer
    result and remaining rounds; the new result does not exist until that rework Step runs. Do not use
    the existing same-Role quota SWITCH operation for either transition.
-4. Before the Run write, durably retain the canonical handoff artifact as a Task validation
-   reference. Then append the matching handoff ArtifactRecord and exactly one PENDING target Step in
-   a single compare-and-swap Run-bundle write. Use a stable handoff identity and target Step ID. A
+4. Retain canonical handoff bytes, then append the matching handoff ArtifactRecord and exactly one
+   PENDING target Step in a single compare-and-swap Run-bundle write. The Task validation reference
+   is declared on the next visit; this Run-first ordering replaces the earlier Task-first proposal
+   (MASTER_PLAN section 332). Cancellation also verifies and repairs missing workflow validation
+   references before terminal projection without dispatching. Use a stable handoff identity and
+   target Step ID. A
    retry with the same identity reads back and compares the exact source Step, target Agent, artifact
    digest, decision and round; an exact committed replay returns that Step, while any conflict blocks
    progress. Task, artifact and Run writes remain separate and require explicit crash reconciliation.
