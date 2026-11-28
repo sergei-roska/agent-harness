@@ -6688,3 +6688,16 @@ remains open. Checks: `uv run --locked pytest -q tests/unit/test_ui_shell.py`
 (70 passed), `node --check src/agent_harness/control_plane/web/app.js`,
 `git diff --check`, and ASCII scan. No browser run or live account/credential
 action was performed; the UI was not redesigned.
+
+## 388. M2-U3 Product Runtime START/STOP UI and API offline (2026-11-28)
+
+The Product Runtime page and API expose START and STOP through the existing
+controller command path. START defaults to Fixed fake; Codex live requires an
+explicit selection and confirmation. The browser saves the exact command and
+selection before sending and retains that identity for retries; ambiguous
+responses remain pending/unknown. The API returns bounded journal summaries
+and does not start a provider for status reads. Focused checks passed: 2
+Product START API cases, the Product runtime read/race-guard UI test, Node
+syntax, Ruff, format, scoped mypy and `git diff --check`. These are offline
+integration checks; they do not establish live behavior, recovery UI/API
+reconciliation, or complete M2-U3 acceptance.

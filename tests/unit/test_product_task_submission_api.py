@@ -35,6 +35,8 @@ from agent_harness.contracts.product_submission import ProductTaskSubmissionRequ
 from agent_harness.contracts.product_task_resume import ProductTaskResumeRequest
 from agent_harness.contracts.runtime import (
     LocalProcessIdentity,
+    RuntimeCommand,
+    RuntimeCommandRecord,
     RuntimeOwnerIdentity,
     RuntimeOwnerRecord,
     RuntimeState,
@@ -538,6 +540,7 @@ def make_service(
     *,
     runtime_head_reader: Any = None,
     expected_runtime_id: str | None = None,
+    runtime_controller_factory: Any = None,
 ) -> tuple[ProductTaskSubmissionService, FakeResources, FixedSnapshotSelector]:
     selected_project = selected_project or project()
     selected_snapshot = selected_snapshot or snapshot(selected_project)
@@ -549,6 +552,7 @@ def make_service(
             snapshot_selector=selected_selector,
             runtime_head_reader=runtime_head_reader,
             expected_runtime_id=expected_runtime_id,
+            runtime_controller_factory=runtime_controller_factory,
         ),
         resources,
         selected_selector,
@@ -878,8 +882,14 @@ def test_product_runtime_status_reports_only_the_existing_journal_head() -> None
         expected_runtime_id="runtime.product-api",
     )
 
-    response = request(make_app(service), "GET", "/api/v1/product/runtime/status")
+    application = make_app(service)
+    health = request(application, "GET", "/health")
+    response = request(application, "GET", "/api/v1/product/runtime/status")
 
+    assert health.json()["product_runtime"] == {
+        "available": True,
+        "status": "commands_configured",
+    }
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
     body = response.json()
@@ -890,6 +900,8 @@ def test_product_runtime_status_reports_only_the_existing_journal_head() -> None
         "last_generation",
         "recovery_only",
         "recorded_owner",
+        "start_command",
+        "stop_command",
     }
     assert body["runtime_id"] == "runtime.product-api"
     assert body["journal_revision"] == 17
@@ -899,6 +911,7 @@ def test_product_runtime_status_reports_only_the_existing_journal_head() -> None
     assert body["recorded_owner"] == {
         "state": "RUNNING",
         "generation": 3,
+        "execution_basis": None,
         "created_at": (NOW - timedelta(minutes=2)).isoformat().replace("+00:00", "Z"),
         "updated_at": (NOW - timedelta(minutes=1)).isoformat().replace("+00:00", "Z"),
         "finished_at": None,
@@ -938,9 +951,121 @@ def test_product_runtime_status_keeps_no_owner_distinct_from_a_recorded_state() 
 
     assert response.status_code == 200
     assert response.json()["recorded_owner"] is None
+    assert response.json()["start_command"] is None
+    assert response.json()["stop_command"] is None
     assert "state" not in response.json()
     assert response.json()["last_generation"] == 0
     assert resources.validate_calls == 2
+
+
+@pytest.mark.parametrize(
+    ("execution_basis", "operation"),
+    [("FIXED_FAKE_V1", "START"), ("CODEX_PROCESS_BOUND_V1", "START")],
+)
+def test_product_runtime_start_api_preserves_explicit_execution_basis_and_exact_command(
+    execution_basis: Literal["FIXED_FAKE_V1", "CODEX_PROCESS_BOUND_V1"],
+    operation: Literal["START"],
+) -> None:
+    command = RuntimeCommand(
+        command_id="command.product-api-start",
+        runtime_id="runtime.product-api",
+        actor_ref="actor.local-ui",
+        operation=operation,
+        target_generation=4,
+        requested_at=NOW,
+        deadline=NOW + timedelta(seconds=30),
+        execution_basis=execution_basis,
+    )
+    selected: list[str] = []
+    delivered: list[RuntimeCommand] = []
+
+    class FakeController:
+        def start(self, request_command: RuntimeCommand) -> Any:
+            delivered.append(request_command)
+            record = RuntimeCommandRecord(command=request_command, outcome="PENDING")
+            return SimpleNamespace(
+                command=record,
+                inspection=SimpleNamespace(status="KNOWN", lock_status="AVAILABLE"),
+                wait_status="TIMED_OUT",
+                spawned_candidate=False,
+            )
+
+        def stop(self, request_command: RuntimeCommand) -> Any:
+            raise AssertionError("START route called STOP")
+
+    def controller_factory(
+        basis: Literal["FIXED_FAKE_V1", "CODEX_PROCESS_BOUND_V1"],
+    ) -> FakeController:
+        selected.append(basis)
+        return FakeController()
+
+    head = FakeRuntimeHeadReader(_runtime_control_head(None))
+    service, _, _ = make_service(
+        runtime_head_reader=head,
+        expected_runtime_id="runtime.product-api",
+        runtime_controller_factory=controller_factory,
+    )
+
+    response = request(
+        make_app(service),
+        "POST",
+        "/api/v1/product/runtime/start",
+        {"execution_basis": execution_basis, "command": command.model_dump(mode="json")},
+    )
+
+    assert response.status_code == 200
+    assert selected == [execution_basis]
+    assert delivered == [command]
+    assert response.json() == {
+        "command": {
+            "command_id": command.command_id,
+            "execution_basis": execution_basis,
+            "operation": "START",
+            "outcome": "PENDING",
+            "target_generation": 4,
+        },
+        "execution_basis": execution_basis,
+        "inspection_status": "KNOWN",
+        "lock_status": "AVAILABLE",
+        "spawned_candidate": False,
+        "wait_status": "TIMED_OUT",
+    }
+
+
+def test_product_runtime_start_api_refuses_implicit_fake_or_live_substitution() -> None:
+    command = RuntimeCommand(
+        command_id="command.product-api-start-invalid",
+        runtime_id="runtime.product-api",
+        actor_ref="actor.local-ui",
+        operation="START",
+        target_generation=4,
+        requested_at=NOW,
+        deadline=NOW + timedelta(seconds=30),
+        execution_basis="FIXED_FAKE_V1",
+    )
+    selected: list[str] = []
+
+    def controller_factory(
+        basis: Literal["FIXED_FAKE_V1", "CODEX_PROCESS_BOUND_V1"],
+    ) -> Any:
+        selected.append(basis)
+        raise AssertionError("invalid execution-basis request constructed a controller")
+
+    service, _, _ = make_service(
+        runtime_head_reader=FakeRuntimeHeadReader(_runtime_control_head(None)),
+        expected_runtime_id="runtime.product-api",
+        runtime_controller_factory=controller_factory,
+    )
+
+    response = request(
+        make_app(service),
+        "POST",
+        "/api/v1/product/runtime/start",
+        {"execution_basis": "CODEX_PROCESS_BOUND_V1", "command": command.model_dump(mode="json")},
+    )
+
+    assert response.status_code == 422
+    assert selected == []
 
 
 @pytest.mark.parametrize(
