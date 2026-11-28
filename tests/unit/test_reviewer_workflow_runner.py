@@ -224,6 +224,108 @@ async def test_lost_ack_handoff_replays_without_a_duplicate_step(
     assert len(env.bundle().steps) == 2 and len(env.bundle().attempts) == 2
 
 
+async def test_received_reviewer_receipt_projects_after_restart_without_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path, limits=LIMITS, reviewer=True)
+    await submit(env)
+    developer(env, 1)
+    reviewer(env, "APPROVE")
+    record_response = env.invocation_store.record_response
+    lost_receipt_ack: list[str] = []
+
+    def interrupt_after_receipt(key: Any, response: Any) -> Any:
+        receipt = record_response(key, response)
+        if response.exchange.request.agent_id == "agent.rev":
+            lost_receipt_ack.append(key.attempt_id)
+            raise LostAck
+        return receipt
+
+    monkeypatch.setattr(env.invocation_store, "record_response", interrupt_after_receipt)
+    with pytest.raises(LostAck):
+        await env.runner.run(env.key())
+    monkeypatch.setattr(env.invocation_store, "record_response", record_response)
+
+    assert len(lost_receipt_ack) == 1
+    bundle_before = env.bundle()
+    assert step_agents(env) == ["agent.alpha", "agent.rev"]
+    assert [step.state for step in bundle_before.steps] == ["COMPLETED", "RUNNING"]
+    assert len(bundle_before.attempts) == 2
+    reviewer_attempt = bundle_before.attempts[1]
+    retained = env.invocation_store.get_invocation_for_attempt(
+        bundle_before.run.scope, reviewer_attempt.attempt_id
+    )
+    assert retained is not None and retained.phase == "RECEIVED" and retained.receipt is not None
+    assert not any(
+        artifact.artifact_id.startswith("artifact.reviewer_report.")
+        for artifact in bundle_before.artifacts
+    )
+    assert env.head().task.state == "RUNNING"
+    assert env.head().review is None
+    assert len(env.contexts) == 2 and not env.factory_queue
+
+    restarted = env.new_runner()
+    assert (await restarted.run(env.key())).status == "WAITING_FOR_APPROVAL"
+    bundle_after = env.bundle()
+    assert step_agents(env) == ["agent.alpha", "agent.rev"]
+    assert [step.state for step in bundle_after.steps] == ["COMPLETED", "COMPLETED"]
+    assert len(bundle_after.attempts) == 2
+    assert env.head().task.state == "WAITING_FOR_APPROVAL"
+    assert env.head().review is None
+    assert len(env.contexts) == 2 and not env.factory_queue
+
+    request = decode_document(ReviewRequestDocument, stored(env, "artifact.review_request.1"))
+    report = decode_document(ReviewerReportDocument, stored(env, "artifact.reviewer_report.1"))
+    reviewer_step = bundle_after.steps[1]
+    assert report.verdict == "APPROVE"
+    assert report.request_artifact_id == "artifact.review_request.1"
+    assert report.request_sha256 == next(
+        artifact.content_sha256
+        for artifact in bundle_after.artifacts
+        if artifact.artifact_id == "artifact.review_request.1"
+    )
+    assert report.result == request.result
+    assert report.reviewer_step_id == reviewer_step.step_id
+    assert report.reviewer_attempt_id == reviewer_attempt.attempt_id
+    assert reviewer_attempt.step_id == reviewer_step.step_id
+    assert reviewer_attempt.agent_id == "agent.rev"
+    assert not any(
+        artifact.artifact_id.startswith("artifact.handoff.to_developer.")
+        for artifact in bundle_after.artifacts
+    )
+    assert (
+        sum(
+            artifact.artifact_id == "artifact.reviewer_report.1"
+            for artifact in bundle_after.artifacts
+        )
+        == 1
+    )
+    assert (
+        sum(
+            reference.artifact_id == "artifact.reviewer_report.1"
+            for reference in env.head().task.validation_artifact_refs
+        )
+        == 1
+    )
+    projected = env.invocation_store.get_invocation_for_attempt(
+        bundle_after.run.scope, reviewer_attempt.attempt_id
+    )
+    assert projected == retained
+
+    task_after_projection = env.head()
+    repeated = env.new_runner()
+    assert (await repeated.run(env.key())).status == "WAITING_FOR_APPROVAL"
+    assert env.bundle() == bundle_after
+    assert env.head() == task_after_projection
+    assert (
+        env.invocation_store.get_invocation_for_attempt(
+            bundle_after.run.scope, reviewer_attempt.attempt_id
+        )
+        == retained
+    )
+    assert len(env.contexts) == 2 and not env.factory_queue
+
+
 async def test_changed_byte_under_the_same_identity_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
