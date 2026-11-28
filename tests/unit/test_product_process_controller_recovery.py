@@ -1488,6 +1488,7 @@ def _exercise_installed_wheel_ack_loss_recovery(
     method: Literal["thread/start", "turn/start", "authorized-action", "unknown-unit"],
     include_runnable_task: bool = False,
     crash_after_task_proof: bool = False,
+    stop_during_partial_scan: bool = False,
 ) -> None:
     # "authorized-action" is a turn/start whose in-flight Attempt also holds one journaled ALLOW
     # decision with no settled outcome; the generation 1 owner dies while the fake AppServer holds.
@@ -1495,6 +1496,7 @@ def _exercise_installed_wheel_ack_loss_recovery(
     # process-use intent names, present while the first recovery START runs.
     assert not include_runnable_task or method == "authorized-action"
     assert not crash_after_task_proof or include_runnable_task
+    assert not stop_during_partial_scan or include_runnable_task
     request_method = "thread/start" if method == "thread/start" else "turn/start"
     checkout = Path(__file__).resolve().parents[2]
     package_path = Path(agent_harness.__file__).resolve()
@@ -1729,6 +1731,8 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
     proof_crash_marker = tmp_path / "task-proof-committed-before-owner-death"
     proof_gate_entered = tmp_path / "proof-gate-entered"
     proof_gate_release = tmp_path / "proof-gate-release"
+    page_two_entered = tmp_path / "task-page-two-entered"
+    page_two_release = tmp_path / "task-page-two-release"
     recovery_gate_bootstrap = ordered_identity_bootstrap
     proof_crash_bootstrap = ordered_identity_bootstrap.replace(
         'sys.argv = ["product_offline_owner_process", *sys.argv[2:]]',
@@ -1775,6 +1779,33 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
             )
         ),
     )
+    page_two_bootstrap = ordered_identity_bootstrap.replace(
+        'sys.argv = ["product_offline_owner_process", *sys.argv[2:]]',
+        "\n".join(
+            (
+                "from agent_harness.runtime import product_recovery",
+                "from agent_harness.state.sqlite_tasks import SQLiteTaskStore",
+                "from pathlib import Path",
+                "import time",
+                "product_recovery._PAGE_SIZE = 1",
+                f"page_two_entered = Path({str(page_two_entered)!r})",
+                f"page_two_release = Path({str(page_two_release)!r})",
+                "original_list = SQLiteTaskStore.list_project_tasks",
+                "def pause_page_two(self, project_id, *, after, page_size):",
+                "    page = original_list(self, project_id, after=after, page_size=page_size)",
+                "    if after is not None:",
+                "        page_two_entered.write_bytes(b'entered')",
+                "        deadline = time.monotonic() + 30",
+                "        while not page_two_release.exists() and time.monotonic() < deadline:",
+                "            time.sleep(0.01)",
+                "        if not page_two_release.exists():",
+                "            raise TimeoutError('test Task page 2 gate was not released')",
+                "    return page",
+                "SQLiteTaskStore.list_project_tasks = pause_page_two",
+                'sys.argv = ["product_offline_owner_process", *sys.argv[2:]]',
+            )
+        ),
+    )
     unit_call_bootstrap = f"""import json, sys
 from pathlib import Path
 from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
@@ -1803,6 +1834,7 @@ raise SystemExit(main())
         "gate_recovery_scan": False,
         "crash_after_task_proof": False,
         "gate_after_proof_append": False,
+        "pause_task_page_two": False,
     }
 
     def ordered_popen(args: Any, *pargs: Any, **kwargs: Any) -> subprocess.Popen[Any]:
@@ -1813,6 +1845,7 @@ raise SystemExit(main())
                 or injection["gate_recovery_scan"]
                 or injection["crash_after_task_proof"]
                 or injection["gate_after_proof_append"]
+                or injection["pause_task_page_two"]
             )
             and isinstance(args, (list, tuple))
             and len(args) > 3
@@ -1831,6 +1864,8 @@ raise SystemExit(main())
                 if injection["crash_after_task_proof"]
                 else proof_gate_bootstrap
                 if injection["gate_after_proof_append"]
+                else page_two_bootstrap
+                if injection["pause_task_page_two"]
                 else ordered_identity_bootstrap,
                 str(profiles_root),
                 *args[4:],
@@ -2052,6 +2087,7 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
         )
 
         old_process = controller._candidates[-1].process
+        old_owner_pid = old_process.pid
         old_process.kill()
         old_process.wait(timeout=10)
         abandoned = controller.inspect(started.command.command.command_id)
@@ -2147,6 +2183,170 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
             unknown_process.kill()
             unknown_process.wait(timeout=10)
             unknown_entry.unlink()
+        if stop_during_partial_scan:
+            assert second_task_key is not None and second_scope is not None
+            assert before_second_run is not None
+            injection["pause_task_page_two"] = True
+            stop_command = _runtime_command(
+                "command.authorized-action-multitask.stop-during-scan", "STOP", 2, seconds=60
+            )
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                recovery_future = executor.submit(controller.start, retry)
+                try:
+                    gate_deadline = time.monotonic() + 30
+                    while not page_two_entered.exists() and time.monotonic() < gate_deadline:
+                        time.sleep(0.01)
+                    assert page_two_entered.read_bytes() == b"entered"
+                    assert not recovery_future.done()
+
+                    first_page_task = resources.tasks.get_task(task_key)
+                    assert first_page_task is not None
+                    assert first_page_task.task.state == "RECOVERING"
+                    first_page_run = resources.execution.get_run_bundle(scope)
+                    assert first_page_run is not None
+                    assert len(first_page_run.bundle.attempts) == 1
+                    assert first_page_run.bundle.attempts[0].outcome == "UNKNOWN"
+                    assert [
+                        (item.intent.action_id, item.outcome)
+                        for item in first_page_run.bundle.actions
+                        if item.intent.attempt_id == original_attempt.attempt_id
+                    ] == [(authorized_action_id, "UNKNOWN")]
+                    page_two_task = resources.tasks.get_task(second_task_key)
+                    assert page_two_task is not None
+                    assert page_two_task.task.state == "RUNNING"
+                    assert page_two_task.current_run == second_scope
+                    page_two_run = resources.execution.get_run_bundle(second_scope)
+                    assert page_two_run == before_second_run
+                    page_two_invocations = resources.invocations.list_process_uses(
+                        RUNTIME, 1, limit=16
+                    )
+                    assert page_two_invocations.next_cursor is None
+                    assert len(page_two_invocations.records) == len(before_process_use_records)
+                    for record in page_two_invocations.records:
+                        assert [event.event_kind for event in record.events] == [
+                            "OBSERVED",
+                            "PROVEN_EMPTY",
+                        ]
+                    turn_start_log = (
+                        profiles_root
+                        / "profile.codex"
+                        / "codex"
+                        / ".agent-harness-offline-turn-start-log"
+                    )
+                    requests_before_stop = [
+                        json.loads(line) for line in turn_start_log.read_bytes().splitlines()
+                    ]
+                    assert len(requests_before_stop) == 1
+                    assert requests_before_stop[0]["pid"] == retained_marker["pid"]
+
+                    stop_future = executor.submit(controller.stop, stop_command)
+                    waiting_stop = stop_future.result(timeout=10)
+                    assert waiting_stop.wait_status == "TIMED_OUT"
+                    assert waiting_stop.command is not None
+                    assert waiting_stop.command.command == stop_command
+                    assert waiting_stop.command.outcome == "PENDING"
+                    waiting_head = resources.control.get_head()
+                    assert waiting_head.last_generation == 1
+                    assert waiting_head.owner is not None
+                    assert waiting_head.owner.identity == first_owner.identity
+                    assert waiting_head.owner.state == "RECOVERY_REQUIRED"
+                    assert waiting_head.stop_command is None
+                    assert resources.control.get_command(stop_command.command_id) == (
+                        waiting_stop.command
+                    )
+                    stopped_inspection = controller.inspect(stop_command.command_id)
+                    assert stopped_inspection.process is not None
+                    assert stopped_inspection.process.status == "ABSENT"
+                    assert stopped_inspection.lock_status == "CONTENDED"
+                    pending_start = recovery_future.result(timeout=1)
+                    assert pending_start.wait_status == "TIMED_OUT"
+                    assert pending_start.command is not None
+                    assert pending_start.command.outcome == "PENDING"
+                    assert len(controller._candidates) == 1
+                    assert controller._candidates[0].process.pid != old_owner_pid
+                    assert controller._candidates[0].process.poll() is None
+                    assert resources.tasks.get_task(task_key) == first_page_task
+                    assert resources.execution.get_run_bundle(scope) == first_page_run
+                    assert resources.tasks.get_task(second_task_key) == page_two_task
+                    assert resources.execution.get_run_bundle(second_scope) == page_two_run
+                    assert [
+                        json.loads(line) for line in turn_start_log.read_bytes().splitlines()
+                    ] == requests_before_stop
+                finally:
+                    page_two_release.write_bytes(b"released")
+                recovery_future.result(timeout=1)
+                recovered = controller.start(retry)
+                recovery_deadline = time.monotonic() + 45
+                while recovered.wait_status == "TIMED_OUT" and time.monotonic() < recovery_deadline:
+                    assert recovered.command is not None
+                    assert recovered.command.outcome in ("PENDING", "SUCCEEDED")
+                    recovered = controller.start(retry)
+                    assert not recovered.spawned_candidate
+                stopped = controller.stop(stop_command)
+                stop_deadline = time.monotonic() + 15
+                while stopped.wait_status == "TIMED_OUT" and time.monotonic() < stop_deadline:
+                    assert stopped.command is not None
+                    assert stopped.command.outcome in ("PENDING", "SUCCEEDED")
+                    stopped = controller.stop(stop_command)
+            injection["pause_task_page_two"] = False
+
+            assert recovered.wait_status == "RESOLVED"
+            assert recovered.command is not None
+            assert stopped.wait_status == "RESOLVED"
+            assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+            assert stopped.child_exit_code == 0
+            assert stopped.inspection.lock_status == "AVAILABLE"
+            stopped_inspection = controller.inspect(stop_command.command_id)
+            assert stopped_inspection.lock_status == "AVAILABLE"
+            stopped_head = stopped_inspection.head
+            assert stopped_head is not None
+            assert stopped_head.last_generation == 2
+            assert stopped_head.owner is not None
+            assert stopped_head.owner.identity.generation == 2
+            assert stopped_head.owner.state == "STOPPED"
+            assert stopped_head.stop_command is None
+            assert stopped_inspection.process is not None
+            assert stopped_inspection.process.status == "ABSENT"
+
+            final_task_a = resources.tasks.get_task(task_key)
+            assert final_task_a is not None and final_task_a.task.state == "RECOVERING"
+            final_run_a = resources.execution.get_run_bundle(scope)
+            assert final_run_a is not None
+            assert len(final_run_a.bundle.attempts) == 1
+            assert final_run_a.bundle.attempts[0].outcome == "UNKNOWN"
+            assert [
+                (item.intent.action_id, item.outcome)
+                for item in final_run_a.bundle.actions
+                if item.intent.attempt_id == original_attempt.attempt_id
+            ] == [(authorized_action_id, "UNKNOWN")]
+            final_task_b = resources.tasks.get_task(second_task_key)
+            assert final_task_b is not None and final_task_b.task.state == "RUNNING"
+            assert final_task_b.current_run == second_scope
+            final_run_b = resources.execution.get_run_bundle(second_scope)
+            assert final_run_b == before_second_run
+            final_proofs = resources.invocations.list_process_uses(RUNTIME, 1, limit=16)
+            assert final_proofs.next_cursor is None
+            assert len(final_proofs.records) == len(before_process_use_records)
+            for record in final_proofs.records:
+                assert [event.event_kind for event in record.events] == [
+                    "OBSERVED",
+                    "PROVEN_EMPTY",
+                ]
+            assert (
+                resources.invocations.get_invocation_for_attempt(scope, original_attempt.attempt_id)
+                == original_invocation
+            )
+            assert (
+                resources.invocations.get_live_actions_for_attempt(
+                    scope, original_attempt.attempt_id
+                )
+                == authorized_entries
+            )
+            assert [json.loads(line) for line in turn_start_log.read_bytes().splitlines()] == (
+                requests_before_stop
+            )
+            assert len(controller._candidates) == 0
+            return
         if crash_after_task_proof:
             assert second_task_key is not None and second_scope is not None
             injection["crash_after_task_proof"] = True
@@ -2573,9 +2773,11 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
         injection["order_identities"] = False
         injection["log_unit_calls"] = False
         injection["gate_recovery_scan"] = False
+        injection["pause_task_page_two"] = False
         if include_runnable_task:
             recovery_gate_release.write_bytes(b"released\n")
             proof_gate_release.write_bytes(b"released")
+            page_two_release.write_bytes(b"released")
         subprocess.Popen = original_popen  # type: ignore[misc]
         if unknown_process is not None and unknown_process.poll() is None:
             unknown_process.kill()
@@ -2653,6 +2855,17 @@ def test_installed_wheel_partial_task_proof_crash_retries_exact_start_without_du
         method="authorized-action",
         include_runnable_task=True,
         crash_after_task_proof=True,
+    )
+
+
+def test_installed_wheel_stop_waits_for_partial_page_two_recovery_and_drains_owner(
+    tmp_path: Path,
+) -> None:
+    _exercise_installed_wheel_ack_loss_recovery(
+        tmp_path,
+        method="authorized-action",
+        include_runnable_task=True,
+        stop_during_partial_scan=True,
     )
 
 
