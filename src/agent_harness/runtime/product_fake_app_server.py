@@ -26,6 +26,11 @@ _QUOTA_WAIT_UNKNOWN_FILE = ".agent-harness-offline-quota-unknown"
 _CHECKPOINT_RESTART_GATE_FILE = ".agent-harness-offline-checkpoint-restart-gate"
 _CHECKPOINT_RESTART_RELEASE_FILE = ".agent-harness-offline-checkpoint-restart-release"
 _TURN_START_RECEIVED_FILE = ".agent-harness-offline-turn-start-received"
+_REVIEW_READY_FILE = ".agent-harness-offline-reviewer-ready"
+_REVIEW_INTERRUPT_FILE = ".agent-harness-offline-reviewer-interrupt-seen"
+_REVIEW_RELEASE_FILE = ".agent-harness-offline-reviewer-release"
+_REVIEWER_APPROVE_DRAIN_TEST = False
+_REVIEWER_THREAD = False
 _WRITE_LOCK = threading.Lock()
 _INTERRUPTED = threading.Event()
 _WAITING_FOR_INTERRUPT = False
@@ -269,7 +274,7 @@ def _emit_fixture_completion(
     )
 
 
-def _write_cancel_marker(name: str) -> None:
+def _write_cancel_marker(name: str, content: bytes = b"ready\n") -> None:
     home = Path(os.environ["CODEX_HOME"])
     if not home.is_absolute():
         raise RuntimeError("fake AppServer CODEX_HOME must be absolute")
@@ -279,7 +284,7 @@ def _write_cancel_marker(name: str) -> None:
         0o600,
     )
     with os.fdopen(descriptor, "wb") as stream:
-        stream.write(b"ready\n")
+        stream.write(content)
 
 
 def _emit_interrupted_turn() -> None:
@@ -306,8 +311,25 @@ def _complete_cancel_wait_turn() -> None:
     _emit_interrupted_turn()
 
 
+def _complete_reviewer_turn() -> None:
+    while not _read_profile_marker(_REVIEW_RELEASE_FILE, b"released\n"):
+        threading.Event().wait(0.01)
+    message = json.dumps(
+        {
+            "verdict": "APPROVE",
+            "round_number": 1,
+            "findings": [],
+            "checks_reviewed": [],
+            "criterion_evidence": [],
+            "limits": [],
+        }
+    )
+    _emit_fixture_message(_THREAD_ID, _TURN_ID, "reviewer-approve", message)
+    _emit_fixture_completion(_THREAD_ID, _TURN_ID, "completed")
+
+
 def _handle(request: dict[str, Any]) -> None:
-    global _WAITING_FOR_INTERRUPT, _TASK_WORKSPACE
+    global _WAITING_FOR_INTERRUPT, _TASK_WORKSPACE, _REVIEWER_THREAD
     request_id = request.get("id")
     method = request.get("method")
     params = request.get("params") or {}
@@ -375,6 +397,14 @@ def _handle(request: dict[str, Any]) -> None:
     elif method == "config/read":
         _respond(request_id, {"config": {}, "origins": {}, "layers": _layers()})
     elif method == "thread/start":
+        if _REVIEWER_APPROVE_DRAIN_TEST:
+            from agent_harness.providers.codex.developer_tools_protocol import (
+                is_canonical_developer_tool_definitions,
+            )
+
+            _REVIEWER_THREAD = is_canonical_developer_tool_definitions(
+                params.get("dynamicTools"), read_only=True
+            )
         cwd = params.get("cwd") or os.getcwd()
         if _PROFILE_SWITCH_TEST or _QUOTA_WAIT_TEST:
             _TASK_WORKSPACE = cwd
@@ -455,6 +485,13 @@ def _handle(request: dict[str, Any]) -> None:
             )
             _emit_fixture_completion(thread_id, turn_id, "completed")
             return
+        if _REVIEWER_APPROVE_DRAIN_TEST and _profile_id() == "profile.codex" and _REVIEWER_THREAD:
+            _WAITING_FOR_INTERRUPT = True
+            _write_cancel_marker(
+                _REVIEW_READY_FILE, f"{os.getpid()}:{_THREAD_ID}:{_TURN_ID}\n".encode("ascii")
+            )
+            threading.Thread(target=_complete_reviewer_turn, daemon=True).start()
+            return
         if _CANCEL_WAIT_TEST:
             _WAITING_FOR_INTERRUPT = True
             _INTERRUPTED.clear()
@@ -487,6 +524,11 @@ def _handle(request: dict[str, Any]) -> None:
         )
     elif method == "turn/interrupt":
         _respond(request_id, {})
+        if _WAITING_FOR_INTERRUPT and _REVIEWER_APPROVE_DRAIN_TEST:
+            _write_cancel_marker(
+                _REVIEW_INTERRUPT_FILE, f"{os.getpid()}:{_THREAD_ID}:{_TURN_ID}\n".encode("ascii")
+            )
+            return
         if _WAITING_FOR_INTERRUPT:
             _write_cancel_marker(_CANCEL_INTERRUPT_FILE)
             _INTERRUPTED.set()
@@ -498,7 +540,7 @@ def _handle(request: dict[str, Any]) -> None:
 
 def main() -> None:
     global _CANCEL_WAIT_TEST, _PROFILE_SWITCH_TEST, _QUOTA_WAIT_TEST
-    global _CHECKPOINT_RESTART_TEST, _TURN_START_ACK_LOSS_TEST
+    global _CHECKPOINT_RESTART_TEST, _TURN_START_ACK_LOSS_TEST, _REVIEWER_APPROVE_DRAIN_TEST
     if sys.argv[1:2] == ["--offline-cancel-test"]:
         _CANCEL_WAIT_TEST = True
         del sys.argv[1]
@@ -514,6 +556,9 @@ def main() -> None:
         del sys.argv[1]
     elif sys.argv[1:2] == ["--offline-turn-start-ack-loss-test"]:
         _TURN_START_ACK_LOSS_TEST = True
+        del sys.argv[1]
+    elif sys.argv[1:2] == ["--offline-reviewer-approve-drain-test"]:
+        _REVIEWER_APPROVE_DRAIN_TEST = True
         del sys.argv[1]
     for raw in sys.stdin.buffer:
         try:
