@@ -3723,9 +3723,12 @@ def test_installed_wheel_product_owner_switches_codex_profiles_after_quota_check
                 candidate.process.wait(timeout=10)
 
 
-@pytest.mark.parametrize("restart_after_wait", (False, True))
+@pytest.mark.parametrize(
+    ("restart_after_wait", "revoke_profile_after_wait"),
+    ((False, False), (True, False), (False, True)),
+)
 def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_dispatch(
-    tmp_path: Path, restart_after_wait: bool
+    tmp_path: Path, restart_after_wait: bool, revoke_profile_after_wait: bool
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
     package_path = Path(agent_harness.__file__).resolve()
@@ -3770,6 +3773,7 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
         codex_binary=str(fake_codex),
         support_binary=str(support_binary),
     )
+    seed_eligible(profiles_root, "profile.codex")
 
     account_id = "offline-profile.codex"
     account_hash = hashlib.sha256(account_id.encode("ascii")).hexdigest()
@@ -3827,9 +3831,35 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
         _offline_composition=ProductOfflineComposition(),
     )
     try:
-        started = controller.start(
-            _runtime_command("command.installed-quota-wait.start", "START", 0)
+        start_command = _runtime_command(
+            "command.installed-quota-wait.start", "START", 0, seconds=60
         )
+        started = controller.start(start_command)
+        if started.wait_status == "TIMED_OUT":
+            candidates = [
+                candidate
+                for candidate in controller._candidates
+                if candidate.command_id == start_command.command_id
+            ]
+            assert len(candidates) == 1
+            initial_candidate = candidates[0].process
+            assert initial_candidate.poll() is None
+            start_deadline = time.monotonic() + 45
+            while started.wait_status == "TIMED_OUT" and time.monotonic() < start_deadline:
+                started = controller.start(start_command)
+                assert not started.spawned_candidate
+                candidates = [
+                    candidate
+                    for candidate in controller._candidates
+                    if candidate.command_id == start_command.command_id
+                ]
+                assert len(candidates) == 1
+                assert candidates[0].process is initial_candidate
+                if started.wait_status == "TIMED_OUT":
+                    assert initial_candidate.poll() is None
+            assert started.wait_status != "TIMED_OUT", (
+                "the identical START command did not resolve before its bounded retry deadline"
+            )
         assert started.wait_status == "RESOLVED"
         assert started.command is not None and started.command.outcome == "SUCCEEDED"
 
@@ -3872,9 +3902,35 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
             assert first_head.owner.state == "RUNNING"
             assert controller.inspect().lock_status == "AVAILABLE"
 
-            recovered = controller.start(
-                _runtime_command("command.installed-quota-wait.recover", "START", 1)
+            recover_command = _runtime_command(
+                "command.installed-quota-wait.recover", "START", 1, seconds=60
             )
+            recovered = controller.start(recover_command)
+            if recovered.wait_status == "TIMED_OUT":
+                candidates = [
+                    candidate
+                    for candidate in controller._candidates
+                    if candidate.command_id == recover_command.command_id
+                ]
+                assert len(candidates) == 1
+                recovery_candidate = candidates[0].process
+                assert recovery_candidate.poll() is None
+                recovery_deadline = time.monotonic() + 45
+                while recovered.wait_status == "TIMED_OUT" and time.monotonic() < recovery_deadline:
+                    recovered = controller.start(recover_command)
+                    assert not recovered.spawned_candidate
+                    candidates = [
+                        candidate
+                        for candidate in controller._candidates
+                        if candidate.command_id == recover_command.command_id
+                    ]
+                    assert len(candidates) == 1
+                    assert candidates[0].process is recovery_candidate
+                    if recovered.wait_status == "TIMED_OUT":
+                        assert recovery_candidate.poll() is None
+                assert recovered.wait_status != "TIMED_OUT", (
+                    "the identical recovery START did not resolve before its bounded retry deadline"
+                )
             assert recovered.wait_status == "RESOLVED"
             assert recovered.command is not None and recovered.command.outcome == "SUCCEEDED"
             assert recovered.inspection.head is not None
@@ -3894,15 +3950,37 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
             assert not observed.exists()
 
         release = profile_home / ".agent-harness-offline-quota-released"
-        descriptor = os.open(
-            release,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
-            0o600,
-        )
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(b"released\n")
-            stream.flush()
-            os.fsync(stream.fileno())
+        if revoke_profile_after_wait:
+            current_profile = catalog.get_profile("profile.codex")
+            assert current_profile is not None and current_profile.enabled
+            catalog.put_profile(
+                current_profile.model_copy(
+                    update={
+                        "settings_revision": current_profile.settings_revision + 1,
+                        "enabled": False,
+                    }
+                ),
+                expected_settings_revision=current_profile.settings_revision,
+            )
+        else:
+            descriptor = os.open(
+                release,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                0o600,
+            )
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(b"released\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+        if revoke_profile_after_wait:
+            process_uses_before_due = resources.invocations.list_process_uses(
+                RUNTIME, stop_generation, limit=16
+            )
+            assert process_uses_before_due.next_cursor is None
+            process_use_ids_before_due = tuple(
+                record.intent.process_use_id for record in process_uses_before_due.records
+            )
+            process_use_count_before_due = len(process_uses_before_due.records)
         waits.record(
             QuotaWait(
                 project_id=project_id,
@@ -3913,6 +3991,49 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
                 unknown_count=wait.unknown_count,
             )
         )
+
+        if revoke_profile_after_wait:
+            deadline = time.monotonic() + 30
+            refreshed_wait = None
+            while time.monotonic() < deadline:
+                refreshed_wait = waits.get(project_id, task_key.task_id)
+                if (
+                    refreshed_wait is not None
+                    and refreshed_wait.next_check_at > datetime.now(UTC)
+                    and refreshed_wait.unknown_count > wait.unknown_count
+                ):
+                    break
+                time.sleep(0.05)
+            else:
+                pytest.fail("the owner did not refresh the wait after profile revocation")
+            assert refreshed_wait is not None
+            still_waiting = resources.tasks.get_task(task_key)
+            assert still_waiting is not None and still_waiting.task.state == "WAITING_FOR_QUOTA"
+            after = resources.execution.get_run_bundle(scope)
+            assert after is not None
+            assert after.bundle.steps == () and after.bundle.attempts == ()
+            assert resources.invocations.get_invocation_for_attempt(scope, "attempt.1.1") is None
+            assert not observed.exists()
+            assert not release.exists()
+            process_uses_after_wait = resources.invocations.list_process_uses(
+                RUNTIME, stop_generation, limit=16
+            )
+            assert process_uses_after_wait.next_cursor is None
+            assert len(process_uses_after_wait.records) == process_use_count_before_due
+            assert (
+                tuple(record.intent.process_use_id for record in process_uses_after_wait.records)
+                == process_use_ids_before_due
+            )
+            assert process_uses_after_wait.records == process_uses_before_due.records
+
+            stopped = controller.stop(
+                _runtime_command("command.installed-quota-wait.stop", "STOP", stop_generation)
+            )
+            assert stopped.wait_status == "RESOLVED"
+            assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+            assert stopped.child_exit_code == 0
+            assert stopped.inspection.lock_status == "AVAILABLE"
+            return
 
         deadline = time.monotonic() + 30
         stored = None
