@@ -68,6 +68,7 @@ def prepare_fake_app_server(
     quota_wait_test: bool = False,
     checkpoint_restart_test: bool = False,
     turn_start_ack_loss_test: bool = False,
+    reviewer_approve_drain_test: bool = False,
 ) -> str:
     """Write one exact code-owned fake wrapper mode used by offline fixtures."""
     if not isinstance(binary, Path) or not binary.is_absolute():
@@ -80,6 +81,7 @@ def prepare_fake_app_server(
             quota_wait_test,
             checkpoint_restart_test,
             turn_start_ack_loss_test,
+            reviewer_approve_drain_test,
         )
     ):
         raise ValueError("fake AppServer mode flags must be bool values")
@@ -91,6 +93,7 @@ def prepare_fake_app_server(
                 quota_wait_test,
                 checkpoint_restart_test,
                 turn_start_ack_loss_test,
+                reviewer_approve_drain_test,
             )
         )
         > 1
@@ -102,6 +105,7 @@ def prepare_fake_app_server(
         quota_wait_test=quota_wait_test,
         checkpoint_restart_test=checkpoint_restart_test,
         turn_start_ack_loss_test=turn_start_ack_loss_test,
+        reviewer_approve_drain_test=reviewer_approve_drain_test,
     )
     binary.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     descriptor = os.open(binary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
@@ -776,6 +780,7 @@ def _wrapper_bytes(
     quota_wait_test: bool = False,
     checkpoint_restart_test: bool = False,
     turn_start_ack_loss_test: bool = False,
+    reviewer_approve_drain_test: bool = False,
 ) -> bytes:
     if wait_for_cancel:
         mode_argument = " --offline-cancel-test"
@@ -787,6 +792,8 @@ def _wrapper_bytes(
         mode_argument = " --offline-checkpoint-restart-test"
     elif turn_start_ack_loss_test:
         mode_argument = " --offline-turn-start-ack-loss-test"
+    elif reviewer_approve_drain_test:
+        mode_argument = " --offline-reviewer-approve-drain-test"
     else:
         mode_argument = ""
     return (
@@ -828,6 +835,7 @@ def _read_fake_wrapper(binary: Path) -> bytes:
         _wrapper_bytes(quota_wait_test=True),
         _wrapper_bytes(checkpoint_restart_test=True),
         _wrapper_bytes(turn_start_ack_loss_test=True),
+        _wrapper_bytes(reviewer_approve_drain_test=True),
     ):
         raise ValueError("configured Codex executable is not the fixed fake AppServer")
     return body

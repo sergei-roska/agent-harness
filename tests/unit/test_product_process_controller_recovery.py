@@ -8631,3 +8631,370 @@ print(
     else:
         assert after_run.bundle.attempts == ()
     assert tuple(path.read_bytes() for path in data_store_paths) == before_data_stores
+
+
+@pytest.mark.skipif(
+    not USER_MANAGER_AVAILABLE or not PIDFD_OPEN_AVAILABLE or not MANAGER_CONTEXT_AVAILABLE,
+    reason="requires a real user systemd manager and pidfd support",
+)
+def test_installed_wheel_systemd_fake_owner_stop_drains_successful_reviewer_before_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = Path(__file__).resolve().parents[2]
+    package_path = Path(agent_harness.__file__).resolve()
+    if package_path.is_relative_to(checkout / "src"):
+        pytest.skip("requires the source-external installed wheel")
+    assert package_path.is_relative_to(Path(sys.prefix).resolve())
+    assert not any(str(checkout / "src") in entry for entry in sys.path)
+
+    from test_product_runtime_resource_factory import _manifest, _write_provider_runtime_config
+
+    from agent_harness.contracts import (
+        AgentDefinition,
+        ArtifactReference,
+        GlobalInstructionBundle,
+    )
+    from agent_harness.contracts.reviewer_artifacts import (
+        ReviewerReportDocument,
+        ReviewRequestDocument,
+        decode_document,
+    )
+    from agent_harness.core.developer_tools import DeveloperToolPolicy
+    from agent_harness.core.product_snapshot import build_product_snapshot
+    from agent_harness.core.workspace_files import WorkspaceFilePolicy
+    from agent_harness.providers.codex.launch import list_profile_units
+    from agent_harness.roles.developer import developer_role
+    from agent_harness.roles.reviewer_tester import reviewer_tester_role
+    from agent_harness.state import read_verified_artifact
+    from agent_harness.state.product_catalog import CatalogAgent, CatalogRole
+    from agent_harness.state.sqlite_product_catalog import SQLiteProductCatalog
+
+    fixture_role = "role.codex.test-fixture"
+    root = _valid_root(tmp_path, role_id=fixture_role)
+    LocalOwnerLock(root).acquire().close()
+    (root / "developer-tool-bindings").mkdir(mode=0o700)
+    support_binary = tmp_path / "fake-owner-python"
+    shutil.copyfile(Path(sys.executable).resolve(), support_binary)
+    support_binary.chmod(0o755)
+    copied_tools = tmp_path / "systemd-tools"
+    copied_tools.mkdir(mode=0o700)
+    binaries = {}
+    for name in ("systemd-run", "systemctl", "busctl", "env"):
+        source = shutil.which(name)
+        assert source is not None
+        source_path = Path(source).resolve(strict=True)
+        destination = copied_tools / name
+        shutil.copyfile(source_path, destination)
+        destination.chmod(source_path.stat().st_mode & 0o777)
+        binaries[name] = str(destination)
+    fake_codex = tmp_path / "offline-fake-codex"
+    prepare_fake_app_server(fake_codex, reviewer_approve_drain_test=True)
+    catalog = SQLiteProductCatalog(root / "product-catalog.sqlite")
+    for role in (developer_role(), reviewer_tester_role()):
+        catalog.put_role(CatalogRole(role=role, status="PRODUCT"), None)
+        catalog.approve_role(
+            role.role_id, 1, actor="user.owner", at=datetime.now(UTC), expected_events=0
+        )
+    _, profiles_root = _configure_codex_capsule(
+        root,
+        role_id="role.developer",
+        codex_binary=str(fake_codex),
+        support_binary=str(support_binary),
+        systemd_run_binary=binaries["systemd-run"],
+        systemctl_binary=binaries["systemctl"],
+        busctl_binary=binaries["busctl"],
+        env_binary=binaries["env"],
+        runtime_directory=f"/run/user/{os.getuid()}",
+        cgroup_root_path="/sys/fs/cgroup",
+    )
+    _manifest(root, role_id="role.developer")
+    reviewer_profile = "profile.codex"
+    profile_root = profiles_root / reviewer_profile
+    catalog.put_agent(
+        CatalogAgent(
+            agent=AgentDefinition(
+                agent_id="agent.codex.reviewer",
+                revision=1,
+                name="Offline Reviewer",
+                role_id="role.reviewer_tester",
+                role_revision=1,
+                provider_id="provider.codex",
+                profile_id=reviewer_profile,
+            ),
+            status="PRODUCT",
+        ),
+        None,
+    )
+    seed_eligible(profiles_root, reviewer_profile)
+    project_id = "project.alpha"
+    snapshot_id = "snapshot.installed-reviewer-drain"
+    policy = DeveloperToolPolicy(
+        project_id=project_id, snapshot_id=snapshot_id, files=WorkspaceFilePolicy()
+    )
+    settings = json.loads((root / "product-provider-runtime.json").read_text("ascii"))
+    settings["settings"]["developer_policies"] = [json.loads(policy.policy_json)]
+    provider_digest = _write_provider_runtime_config(root, settings)
+    from agent_harness.state import SQLiteConfigurationStore
+
+    configuration = SQLiteConfigurationStore(root / "configuration.sqlite")
+    for project in ("project.alpha", "project.beta"):
+        previous = configuration.get_latest_project(project)
+        assert previous is not None
+        configuration.save_project_revision(
+            previous.model_copy(
+                update={
+                    "config_revision": previous.config_revision + 1,
+                    "enabled_role_ids": ("role.developer",),
+                    "enabled_agent_ids": ("agent.codex",),
+                }
+            ),
+            previous.config_revision,
+        )
+    resources = ProductRuntimeResourceFactory(
+        root,
+        RUNTIME,
+        expected_provider_runtime_digest=provider_digest,
+        allow_queue_only_agent_bindings=True,
+    ).open_existing()
+    build_product_snapshot(
+        resources.catalog,
+        resources.configuration,
+        project_id=project_id,
+        agent_ids=("agent.codex", "agent.codex.reviewer"),
+        global_instructions=GlobalInstructionBundle(
+            bundle_id="global.reviewer-drain", revision=1, text="Use the fixed offline fixture."
+        ),
+        snapshot_id=snapshot_id,
+        created_at=datetime.now(UTC),
+        developer_tool_policy=policy,
+    )
+    controller = ProductRuntimeProcessController(
+        root, RUNTIME, _offline_composition=ProductSystemdFakeComposition()
+    )
+    bootstrap = """from agent_harness.runtime import product_generation
+from agent_harness.runtime.product_systemd_fake_composition import ProductSystemdFakeComposition
+original = product_generation._owner_developer_control_settings
+def controls(composition, resources):
+    if type(composition) is ProductSystemdFakeComposition:
+        return product_generation._product_resource_developer_control_settings(resources)
+    return original(composition, resources)
+product_generation._owner_developer_control_settings = controls
+import sys
+sys.argv = ["product_systemd_test_owner_process", *sys.argv[1:]]
+from agent_harness.runtime.product_systemd_test_owner_process import main
+raise SystemExit(main())
+"""
+    popen = subprocess.Popen
+
+    def owner_popen(args: Any, *pargs: Any, **kwargs: Any) -> subprocess.Popen[Any]:
+        if isinstance(args, (list, tuple)) and list(args[1:4]) == [
+            "-I",
+            "-m",
+            "agent_harness.runtime.product_systemd_test_owner_process",
+        ]:
+            args = [args[0], "-I", "-c", bootstrap, *args[4:]]
+        return popen(args, *pargs, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", owner_popen)
+    home = profile_root / "codex"
+    ready = home / ".agent-harness-offline-reviewer-ready"
+    interrupt = home / ".agent-harness-offline-reviewer-interrupt-seen"
+    release = home / ".agent-harness-offline-reviewer-release"
+
+    def wait_until(predicate: Any, label: str, timeout: float = 60) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.02)
+        pytest.fail(f"timed out waiting for {label}")
+
+    try:
+        started = controller.start(
+            _runtime_command("command.reviewer-drain.start", "START", 0, seconds=60)
+        )
+        assert started.command is not None and started.command.outcome == "SUCCEEDED"
+        runner = next(b.runner for b in resources.bindings if b.project_id == project_id)
+        key = asyncio.run(
+            runner.submit(
+                task_id="task.reviewer-drain",
+                goal="Complete the offline fixture.",
+                acceptance_criteria=("Return a fixture result.",),
+                snapshot_id=snapshot_id,
+            )
+        )
+        wait_until(ready.exists, "reviewer ready")
+        marker = ready.read_text("ascii")
+        pid, thread_id, turn_id = marker.strip().split(":")
+        assert (
+            int(pid) > 0
+            and thread_id == "thr-offline-fixture"
+            and turn_id == "turn-offline-fixture"
+        )
+        provider_settings = resources.provider_runtime_observation.settings
+        assert provider_settings is not None
+        assert asyncio.run(list_profile_units(provider_settings.scope, reviewer_profile))
+        head = resources.tasks.get_task(key)
+        assert head is not None and head.current_run is not None
+        scope = head.current_run
+        stored = resources.execution.get_run_bundle(scope)
+        assert stored is not None and len(stored.bundle.attempts) == 2
+        attempt = stored.bundle.attempts[1]
+        invocation = resources.invocations.get_invocation_for_attempt(scope, attempt.attempt_id)
+        assert (
+            invocation is not None
+            and invocation.phase == "DISPATCHED"
+            and invocation.receipt is None
+        )
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(
+                controller.stop,
+                _runtime_command("command.reviewer-drain.stop", "STOP", 1, seconds=60),
+            )
+            try:
+                wait_until(interrupt.exists, "reviewer interrupt", timeout=8)
+                assert interrupt.read_text("ascii") == marker
+                inspection = controller.inspect("command.reviewer-drain.stop")
+                assert inspection.head is not None and inspection.head.owner is not None
+                assert inspection.head.owner.state == "STOPPING"
+                assert inspection.command is not None and inspection.command.outcome == "PENDING"
+                assert inspection.lock_status == "CONTENDED" and not future.done()
+                assert inspection.process is not None and inspection.process.status == "MATCH"
+                assert asyncio.run(list_profile_units(provider_settings.scope, reviewer_profile))
+                assert not release.exists()
+            finally:
+                release.write_bytes(b"released\n")
+            stopped = future.result(timeout=60)
+        assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+        assert stopped.inspection.head is not None and stopped.inspection.head.owner is not None
+        assert stopped.inspection.head.owner.state == "STOPPED"
+        assert stopped.child_exit_code == 0 and stopped.inspection.lock_status == "AVAILABLE"
+        assert asyncio.run(list_profile_units(provider_settings.scope, reviewer_profile)) == ()
+        stored = resources.execution.get_run_bundle(scope)
+        assert stored is not None
+        bundle = stored.bundle
+        assert len(bundle.attempts) == len(bundle.steps) == 2
+        assert [item.state for item in bundle.steps] == ["COMPLETED", "COMPLETED"]
+        assert all(item.outcome == "SUCCEEDED" for item in bundle.attempts)
+        retained = resources.invocations.get_invocation_for_attempt(scope, attempt.attempt_id)
+        assert (
+            retained is not None and retained.phase == "RECEIVED" and retained.receipt is not None
+        )
+        result = retained.receipt.response.exchange.result
+        assert result is not None and result.outcome == "SUCCEEDED" and result.process_terminated
+        assert result.attempt_id == attempt.attempt_id and result.scope == scope
+        messages = [
+            event.payload.message
+            for event in retained.receipt.response.exchange.events
+            if event.payload.kind == "PROGRESS"
+        ]
+        assert any(
+            json.loads(message).get("verdict") == "APPROVE"
+            for message in messages
+            if message.startswith("{")
+        )
+        first_invocation = resources.invocations.get_invocation_for_attempt(
+            scope, bundle.attempts[0].attempt_id
+        )
+        task_uses = [
+            record.intent.process_use_id
+            for record in resources.invocations.list_process_uses(RUNTIME, 1, limit=32).records
+            if json.loads(record.intent.intent_payload)["purpose"] == "TASK_ATTEMPT"
+        ]
+        assert len(task_uses) == 2
+        assert not any(
+            item.artifact_id.startswith(
+                ("artifact.reviewer_report.", "artifact.handoff.to_developer.")
+            )
+            for item in bundle.artifacts
+        )
+        head = resources.tasks.get_task(key)
+        assert head is not None and head.task.state == "RUNNING" and head.review is None
+        assert not any(
+            ref.artifact_id.startswith("artifact.reviewer_report.")
+            for ref in head.task.validation_artifact_refs
+        )
+        restarted = controller.start(
+            _runtime_command("command.reviewer-drain.restart", "START", 1, seconds=60)
+        )
+        assert restarted.command is not None and restarted.command.outcome == "SUCCEEDED"
+        assert restarted.inspection.head is not None and restarted.inspection.head.owner is not None
+        assert restarted.inspection.head.owner.identity.generation == 2
+        wait_until(
+            lambda: (
+                (record := resources.tasks.get_task(key)) is not None
+                and record.task.state == "WAITING_FOR_APPROVAL"
+            ),
+            "review projection",
+        )
+        after = resources.execution.get_run_bundle(scope)
+        head = resources.tasks.get_task(key)
+        assert after is not None and head is not None and head.review is None
+        assert after.bundle.attempts == bundle.attempts and after.bundle.steps == bundle.steps
+        assert (
+            resources.invocations.get_invocation_for_attempt(scope, attempt.attempt_id) == retained
+        )
+        assert (
+            sum(a.artifact_id == "artifact.reviewer_report.1" for a in after.bundle.artifacts) == 1
+        )
+        assert (
+            sum(
+                a.artifact_id == "artifact.reviewer_report.1"
+                for a in head.task.validation_artifact_refs
+            )
+            == 1
+        )
+
+        def document(artifact_id: str) -> bytes:
+            return read_verified_artifact(
+                ArtifactReference(artifact_id=artifact_id, scope=scope),
+                resources.execution,
+                resources.artifacts,
+            )
+
+        request = decode_document(ReviewRequestDocument, document("artifact.review_request.1"))
+        report = decode_document(ReviewerReportDocument, document("artifact.reviewer_report.1"))
+        assert report.verdict == "APPROVE" and report.result == request.result
+        assert report.request_artifact_id == "artifact.review_request.1"
+        assert report.request_sha256 == next(
+            a.content_sha256
+            for a in after.bundle.artifacts
+            if a.artifact_id == "artifact.review_request.1"
+        )
+        assert (
+            report.reviewer_step_id == bundle.steps[1].step_id
+            and report.reviewer_attempt_id == attempt.attempt_id
+        )
+        assert asyncio.run(runner.run(key)).status == "WAITING_FOR_APPROVAL"
+        assert resources.execution.get_run_bundle(scope) == after
+        assert resources.tasks.get_task(key) == head
+        assert (
+            resources.invocations.get_invocation_for_attempt(scope, bundle.attempts[0].attempt_id)
+            == first_invocation
+        )
+        generation_two_uses = resources.invocations.list_process_uses(RUNTIME, 2, limit=32)
+        assert not [
+            record
+            for record in generation_two_uses.records
+            if json.loads(record.intent.intent_payload)["purpose"] == "TASK_ATTEMPT"
+        ]
+        final = controller.stop(
+            _runtime_command("command.reviewer-drain.final-stop", "STOP", 2, seconds=60)
+        )
+        assert final.command is not None and final.command.outcome == "SUCCEEDED"
+    finally:
+        release.write_bytes(b"released\n")
+        for candidate in controller._candidates:
+            if candidate.process.poll() is None:
+                candidate.process.terminate()
+                candidate.process.wait(timeout=10)
+        for generation in (1, 2):
+            page = resources.invocations.list_process_uses(RUNTIME, generation, limit=32)
+            for record in page.records:
+                subprocess.run(
+                    [binaries["systemctl"], "--user", "stop", record.intent.unit_name],
+                    env={"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}"},
+                    capture_output=True,
+                    timeout=10,
+                    check=False,
+                )
