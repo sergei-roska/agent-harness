@@ -3724,11 +3724,14 @@ def test_installed_wheel_product_owner_switches_codex_profiles_after_quota_check
 
 
 @pytest.mark.parametrize(
-    ("restart_after_wait", "revoke_profile_after_wait"),
-    ((False, False), (True, False), (False, True)),
+    ("restart_after_wait", "revoke_after_wait"),
+    ((False, "none"), (True, "none"), (False, "profile"), (False, "role")),
+    ids=("same-generation", "owner-restart", "profile-revoked", "role-revoked"),
 )
 def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_dispatch(
-    tmp_path: Path, restart_after_wait: bool, revoke_profile_after_wait: bool
+    tmp_path: Path,
+    restart_after_wait: bool,
+    revoke_after_wait: Literal["none", "profile", "role"],
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
     package_path = Path(agent_harness.__file__).resolve()
@@ -3950,7 +3953,7 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
             assert not observed.exists()
 
         release = profile_home / ".agent-harness-offline-quota-released"
-        if revoke_profile_after_wait:
+        if revoke_after_wait == "profile":
             current_profile = catalog.get_profile("profile.codex")
             assert current_profile is not None and current_profile.enabled
             catalog.put_profile(
@@ -3962,7 +3965,17 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
                 ),
                 expected_settings_revision=current_profile.settings_revision,
             )
-        else:
+        elif revoke_after_wait == "role":
+            current_role = catalog.get_role(fixture_role_id, 1)
+            assert current_role is not None and current_role.approval is not None
+            catalog.revoke_role_approval(
+                fixture_role_id,
+                1,
+                actor="user.owner",
+                at=datetime.now(UTC),
+                expected_events=current_role.approval_event_count,
+            )
+        elif revoke_after_wait == "none":
             descriptor = os.open(
                 release,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
@@ -3972,7 +3985,8 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
                 stream.write(b"released\n")
                 stream.flush()
                 os.fsync(stream.fileno())
-        if revoke_profile_after_wait:
+        restriction_revoked = revoke_after_wait in {"profile", "role"}
+        if restriction_revoked:
             process_uses_before_due = resources.invocations.list_process_uses(
                 RUNTIME, stop_generation, limit=16
             )
@@ -3992,7 +4006,7 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
             )
         )
 
-        if revoke_profile_after_wait:
+        if restriction_revoked:
             deadline = time.monotonic() + 30
             refreshed_wait = None
             while time.monotonic() < deadline:
