@@ -989,8 +989,11 @@ def test_systemd_test_owner_refuses_cross_mode_recovery_before_host_or_task_obse
     not USER_MANAGER_AVAILABLE or not PIDFD_OPEN_AVAILABLE or not MANAGER_CONTEXT_AVAILABLE,
     reason="requires a real user systemd manager and pidfd support",
 )
+@pytest.mark.parametrize(
+    "cancel_active_turn", (False, True), ids=("normal-completion", "active-turn-cancellation")
+)
 def test_installed_wheel_systemd_fake_owner_observes_scope_and_drains_stop(
-    tmp_path: Path,
+    tmp_path: Path, cancel_active_turn: bool
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
     package_path = Path(agent_harness.__file__).resolve()
@@ -1038,8 +1041,8 @@ def test_installed_wheel_systemd_fake_owner_observes_scope_and_drains_stop(
     busctl_binary = copied_binaries["busctl"]
     env_binary = copied_binaries["env"]
     fake_codex = tmp_path / "offline-fake-codex"
-    prepare_fake_app_server(fake_codex)
-    provider_digest, _profiles_root = _configure_codex_capsule(
+    prepare_fake_app_server(fake_codex, wait_for_cancel=cancel_active_turn)
+    provider_digest, profiles_root = _configure_codex_capsule(
         root,
         role_id=fixture_role_id,
         codex_binary=str(fake_codex),
@@ -1051,14 +1054,19 @@ def test_installed_wheel_systemd_fake_owner_observes_scope_and_drains_stop(
         runtime_directory=f"/run/user/{os.getuid()}",
         cgroup_root_path="/sys/fs/cgroup",
     )
+    seed_eligible(profiles_root, "profile.codex")
 
-    from agent_harness.contracts import GlobalInstructionBundle
+    from agent_harness.contracts import GlobalInstructionBundle, ProductTaskCancellationRequest
     from agent_harness.core.product_runner import ProductRunner
     from agent_harness.core.product_snapshot import build_product_snapshot
+    from agent_harness.providers.codex.launch import list_profile_units
 
     resources = ProductRuntimeResourceFactory(
         root, RUNTIME, expected_provider_runtime_digest=provider_digest
     ).open_existing()
+    provider_settings = resources.provider_runtime_observation.settings
+    assert provider_settings is not None
+    scope_settings = provider_settings.scope
     project_id = "project.alpha"
     build_product_snapshot(
         resources.catalog,
@@ -1099,6 +1107,29 @@ def test_installed_wheel_systemd_fake_owner_observes_scope_and_drains_stop(
                 snapshot_id="snapshot.installed-systemd-test",
             )
         )
+        profile_home = profiles_root / "profile.codex" / "codex"
+        ready_marker = profile_home / ".agent-harness-offline-cancel-ready"
+        interrupt_marker = profile_home / ".agent-harness-offline-cancel-interrupted"
+        if cancel_active_turn:
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                try:
+                    if ready_marker.read_bytes() == b"ready\n":
+                        break
+                except FileNotFoundError:
+                    pass
+                time.sleep(0.05)
+            assert ready_marker.read_bytes() == b"ready\n"
+            request = ProductTaskCancellationRequest(
+                project_id=project_id,
+                task_id=task_key.task_id,
+                client_request_id="request.installed-systemd-test-cancel",
+            )
+            queued = resources.task_cancellations.register(
+                request.canonical_request_json.encode("ascii")
+            )
+            assert queued.request == request
+            assert queued.receipt.request_status == "REQUESTED"
         deadline = time.monotonic() + 30
         stored = None
         while time.monotonic() < deadline:
@@ -1111,7 +1142,34 @@ def test_installed_wheel_systemd_fake_owner_observes_scope_and_drains_stop(
             ):
                 break
             time.sleep(0.05)
-        assert stored is not None and stored.task.state == "WAITING_FOR_APPROVAL"
+        assert stored is not None
+        assert stored.task.state == ("CANCELLED" if cancel_active_turn else "WAITING_FOR_APPROVAL")
+
+        if cancel_active_turn:
+            assert stored.closure is not None
+            assert interrupt_marker.read_bytes() == b"ready\n"
+            scope = stored.current_run
+            assert scope is not None
+            cancelled_run = resources.execution.get_run_bundle(scope)
+            assert cancelled_run is not None
+            assert cancelled_run.bundle.run.state == "CANCELLED"
+            assert len(cancelled_run.bundle.attempts) == 1
+            attempt = cancelled_run.bundle.attempts[0]
+            assert attempt.outcome == "CANCELLED"
+            assert len(cancelled_run.bundle.steps) == 1
+            assert cancelled_run.bundle.steps[0].state == "CANCELLED"
+            invocation = resources.invocations.get_invocation_for_attempt(scope, attempt.attempt_id)
+            assert invocation is not None and invocation.receipt is not None
+            result = invocation.receipt.response.exchange.result
+            assert result is not None
+            assert result.outcome == "CANCELLED"
+            assert result.process_terminated is True
+            queued_after = resources.task_cancellations.get_by_identity(
+                project_id,
+                task_key.task_id,
+                "request.installed-systemd-test-cancel",
+            )
+            assert queued_after == queued
 
         active_page = resources.invocations.list_process_uses(RUNTIME, 1, limit=16)
         assert active_page.next_cursor is None and len(active_page.records) == 2
@@ -1121,6 +1179,19 @@ def test_installed_wheel_systemd_fake_owner_observes_scope_and_drains_stop(
             assert observed["unit_name"] == record.intent.unit_name
             assert observed["control_group"] == retained_intent["expected_control_group"]
             assert observed["control_group"].endswith("/codex.slice/" + record.intent.unit_name)
+        if cancel_active_turn:
+            task_uses = [
+                record
+                for record in active_page.records
+                if json.loads(record.intent.intent_payload)["purpose"] == "TASK_ATTEMPT"
+            ]
+            assert len(task_uses) == 1
+            assert [event.event_kind for event in task_uses[0].events] == ["OBSERVED"]
+            assert task_uses[0].intent.unit_name not in asyncio.run(
+                list_profile_units(scope_settings, "profile.codex")
+            )
+            ready_marker.unlink(missing_ok=True)
+            interrupt_marker.unlink(missing_ok=True)
 
         stopped = controller.stop(
             _runtime_command("command.installed-systemd-test.stop", "STOP", 1)
@@ -1129,6 +1200,7 @@ def test_installed_wheel_systemd_fake_owner_observes_scope_and_drains_stop(
         assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
         assert stopped.child_exit_code == 0
         assert stopped.inspection.lock_status == "AVAILABLE"
+        assert asyncio.run(list_profile_units(scope_settings, "profile.codex")) == ()
         drained = resources.invocations.list_process_uses(RUNTIME, 1, limit=16)
         assert drained.next_cursor is None and len(drained.records) == 2
         for record in drained.records:
@@ -1153,6 +1225,9 @@ def test_installed_wheel_systemd_fake_owner_observes_scope_and_drains_stop(
         assert final_stop.wait_status == "RESOLVED"
         assert final_stop.command is not None and final_stop.command.outcome == "SUCCEEDED"
     finally:
+        if cancel_active_turn:
+            ready_marker.unlink(missing_ok=True)
+            interrupt_marker.unlink(missing_ok=True)
         for candidate in controller._candidates:
             if candidate.process.poll() is None:
                 candidate.process.terminate()
