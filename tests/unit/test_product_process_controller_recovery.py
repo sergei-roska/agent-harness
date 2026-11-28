@@ -3735,6 +3735,7 @@ def test_installed_wheel_product_owner_switches_codex_profiles_after_quota_check
         (False, "quota-observation-error"),
         (False, "quota-observation-unknown"),
         (False, "future-reset-hint"),
+        (False, "cancel-requested"),
     ),
     ids=(
         "same-generation",
@@ -3746,6 +3747,7 @@ def test_installed_wheel_product_owner_switches_codex_profiles_after_quota_check
         "quota-observation-error",
         "quota-observation-unknown",
         "future-reset-hint",
+        "cancel-requested",
     ),
 )
 def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_dispatch(
@@ -3760,6 +3762,7 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
         "quota-observation-error",
         "quota-observation-unknown",
         "future-reset-hint",
+        "cancel-requested",
     ],
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
@@ -3784,7 +3787,11 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
 
     import hashlib
 
-    from agent_harness.contracts import GlobalInstructionBundle, RunScope
+    from agent_harness.contracts import (
+        GlobalInstructionBundle,
+        ProductTaskCancellationRequest,
+        RunScope,
+    )
     from agent_harness.core.product_runner import ProductRunner
     from agent_harness.core.product_runner_waits import (
         QuotaObservationRetryRegistry,
@@ -3793,6 +3800,7 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
     )
     from agent_harness.core.product_snapshot import build_product_snapshot
     from agent_harness.core.workspaces import workspace_ref
+    from agent_harness.state.product_task_cancellations import StoredProductTaskCancellation
     from agent_harness.state.sqlite_product_catalog import SQLiteProductCatalog
 
     fixture_role_id = "role.codex.test-fixture"
@@ -4065,6 +4073,7 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
             "quota-observation-error",
             "quota-observation-unknown",
             "future-reset-hint",
+            "cancel-requested",
         }:
             process_uses_before_due = resources.invocations.list_process_uses(
                 RUNTIME, stop_generation, limit=16
@@ -4083,16 +4092,83 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
                 if wait_intervention == "future-reset-hint"
                 else wait.reset_hint
             )
-            waits.record(
-                QuotaWait(
+            due_wait = QuotaWait(
+                project_id=project_id,
+                task_id=task_key.task_id,
+                reset_hint=reset_hint,
+                next_check_at=datetime.now(UTC) - timedelta(seconds=1),
+                observed_at=wait.observed_at,
+                unknown_count=wait.unknown_count,
+            )
+            if wait_intervention == "cancel-requested":
+                request = ProductTaskCancellationRequest(
                     project_id=project_id,
                     task_id=task_key.task_id,
-                    reset_hint=reset_hint,
-                    next_check_at=datetime.now(UTC) - timedelta(seconds=1),
-                    observed_at=wait.observed_at,
-                    unknown_count=wait.unknown_count,
+                    client_request_id="request.installed-quota-wait-cancel",
                 )
+
+                async def make_due_and_queue_cancel() -> StoredProductTaskCancellation:
+                    with runner._lock(task_key):
+                        waits.record(due_wait)
+                        return resources.task_cancellations.register(
+                            request.canonical_request_json.encode("ascii")
+                        )
+
+                queued_cancellation = asyncio.run(make_due_and_queue_cancel())
+                assert queued_cancellation.request == request
+                assert queued_cancellation.receipt.request_status == "REQUESTED"
+            else:
+                waits.record(due_wait)
+
+        if wait_intervention == "cancel-requested":
+            assert process_uses_before_due is not None
+            queued = resources.task_cancellations.get_by_identity(
+                project_id, task_key.task_id, "request.installed-quota-wait-cancel"
             )
+            assert queued is not None and queued.request == request
+            deadline = time.monotonic() + 30
+            cancelled = None
+            while time.monotonic() < deadline:
+                cancelled = resources.tasks.get_task(task_key)
+                if cancelled is not None and cancelled.task.state in (
+                    "COMPLETED",
+                    "FAILED",
+                    "CANCELLED",
+                ):
+                    break
+                time.sleep(0.05)
+            else:
+                pytest.fail("the owner did not deliver cancellation for the quota-waiting Task")
+            assert cancelled is not None and cancelled.task.state == "CANCELLED"
+            assert cancelled.closure is not None
+            after = resources.execution.get_run_bundle(scope)
+            assert after is not None
+            assert after.bundle.run.state == "CANCELLED"
+            assert cancelled.current_run == scope
+            assert after.bundle.steps == before.bundle.steps == ()
+            assert after.bundle.attempts == before.bundle.attempts == ()
+            assert resources.invocations.get_invocation_for_attempt(scope, "attempt.1.1") is None
+            assert waits.get(project_id, task_key.task_id) is None
+            process_uses_after_cancel = resources.invocations.list_process_uses(
+                RUNTIME, stop_generation, limit=16
+            )
+            assert process_uses_after_cancel.next_cursor is None
+            assert len(process_uses_after_cancel.records) == process_use_count_before_due
+            assert (
+                tuple(record.intent.process_use_id for record in process_uses_after_cancel.records)
+                == process_use_ids_before_due
+            )
+            assert process_uses_after_cancel.records == process_uses_before_due.records
+            assert asyncio.run(runner.due_quota_waits(datetime.now(UTC))).task_keys == ()
+
+            stopped = controller.stop(
+                _runtime_command("command.installed-quota-wait.stop", "STOP", stop_generation)
+            )
+            assert stopped.wait_status == "RESOLVED"
+            assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+            assert stopped.child_exit_code == 0
+            assert stopped.inspection.lock_status == "AVAILABLE"
+            return
 
         if wait_intervention in {
             "quota-observation-error",
