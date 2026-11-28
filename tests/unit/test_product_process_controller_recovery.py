@@ -1146,6 +1146,18 @@ def test_installed_wheel_systemd_fake_owner_observes_scope_and_drains_stop(
         assert stored is not None
         assert stored.task.state == ("CANCELLED" if cancel_active_turn else "WAITING_FOR_APPROVAL")
 
+        if not cancel_active_turn:
+            scope = stored.current_run
+            assert scope is not None
+            normal_run = resources.execution.get_run_bundle(scope)
+            assert normal_run is not None
+            assert len(normal_run.bundle.attempts) == 1
+            normal_invocation = resources.invocations.get_invocation_for_attempt(
+                scope, normal_run.bundle.attempts[0].attempt_id
+            )
+            assert normal_invocation is not None and normal_invocation.receipt is not None
+            assert normal_invocation.plan.request.timeout_seconds == 1800
+
         if cancel_active_turn:
             assert stored.closure is not None
             assert interrupt_marker.read_bytes() == b"ready\n"
@@ -1229,6 +1241,258 @@ def test_installed_wheel_systemd_fake_owner_observes_scope_and_drains_stop(
         if cancel_active_turn:
             ready_marker.unlink(missing_ok=True)
             interrupt_marker.unlink(missing_ok=True)
+        for candidate in controller._candidates:
+            if candidate.process.poll() is None:
+                candidate.process.terminate()
+                candidate.process.wait(timeout=10)
+        if USER_MANAGER_AVAILABLE:
+            stop_units("profile.codex")
+
+
+@pytest.mark.skipif(
+    not USER_MANAGER_AVAILABLE or not PIDFD_OPEN_AVAILABLE or not MANAGER_CONTEXT_AVAILABLE,
+    reason="requires a real user systemd manager and pidfd support",
+)
+def test_installed_wheel_systemd_fake_owner_times_out_active_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = Path(__file__).resolve().parents[2]
+    package_path = Path(agent_harness.__file__).resolve()
+    if package_path.is_relative_to(checkout / "src"):
+        pytest.skip("requires the source-external installed wheel")
+    assert package_path.is_relative_to(Path(sys.prefix).resolve())
+    assert not any(str(checkout / "src") in entry for entry in sys.path)
+
+    fixture_role_id = "role.codex.test-fixture"
+    root = _valid_root(tmp_path, role_id=fixture_role_id)
+    LocalOwnerLock(root).acquire().close()
+    support_binary = tmp_path / "fake-owner-python"
+    shutil.copyfile(Path(sys.executable).resolve(), support_binary)
+    support_binary.chmod(0o755)
+    systemd_tools = {
+        name: shutil.which(name) for name in ("systemd-run", "systemctl", "busctl", "env")
+    }
+    if any(path is None for path in systemd_tools.values()):
+        pytest.skip("installed-wheel systemd test requires the local systemd tools")
+    copied_systemd_tools = tmp_path / "systemd-tools"
+    copied_systemd_tools.mkdir(mode=0o700)
+    copied_binaries: dict[str, str] = {}
+    for name, source_value in systemd_tools.items():
+        assert source_value is not None
+        source = str(Path(source_value).resolve(strict=True))
+        destination = copied_systemd_tools / name
+        shutil.copyfile(source, destination)
+        destination.chmod(Path(source).stat().st_mode & 0o777)
+        copied_binaries[name] = str(destination)
+
+    fake_codex = tmp_path / "offline-fake-codex"
+    prepare_fake_app_server(fake_codex, wait_for_cancel=True)
+    provider_digest, profiles_root = _configure_codex_capsule(
+        root,
+        role_id=fixture_role_id,
+        codex_binary=str(fake_codex),
+        support_binary=str(support_binary),
+        systemd_run_binary=copied_binaries["systemd-run"],
+        systemctl_binary=copied_binaries["systemctl"],
+        busctl_binary=copied_binaries["busctl"],
+        env_binary=copied_binaries["env"],
+        runtime_directory=f"/run/user/{os.getuid()}",
+        cgroup_root_path="/sys/fs/cgroup",
+    )
+    seed_eligible(profiles_root, "profile.codex")
+
+    from agent_harness.contracts import GlobalInstructionBundle
+    from agent_harness.core.product_runner import ProductRunner
+    from agent_harness.core.product_snapshot import build_product_snapshot
+    from agent_harness.providers.codex.launch import list_profile_units
+    from agent_harness.state.product_catalog import ProjectRunnerLimits
+
+    resources = ProductRuntimeResourceFactory(
+        root, RUNTIME, expected_provider_runtime_digest=provider_digest
+    ).open_existing()
+    provider_settings = resources.provider_runtime_observation.settings
+    assert provider_settings is not None
+    scope_settings = provider_settings.scope
+    project_id = "project.alpha"
+    limits = ProjectRunnerLimits(
+        project_id=project_id,
+        settings_revision=1,
+        max_attempts_per_step=1,
+    )
+    resources.catalog.put_limits(limits, None)
+    build_product_snapshot(
+        resources.catalog,
+        resources.configuration,
+        project_id=project_id,
+        agent_ids=("agent.codex", "agent.fake"),
+        global_instructions=GlobalInstructionBundle(
+            bundle_id="global.installed-systemd-timeout-test",
+            revision=1,
+            text="Run only the local fixed fake AppServer fixture.",
+        ),
+        snapshot_id="snapshot.installed-systemd-timeout-test",
+        created_at=datetime.now(UTC),
+    )
+    controller = ProductRuntimeProcessController(
+        root,
+        RUNTIME,
+        _offline_composition=ProductSystemdFakeComposition(),
+    )
+    profile_home = profiles_root / "profile.codex" / "codex"
+    ready_marker = profile_home / ".agent-harness-offline-cancel-ready"
+    interrupt_marker = profile_home / ".agent-harness-offline-cancel-interrupted"
+    timeout_bootstrap = f"""from dataclasses import replace
+from pathlib import Path
+import sys
+from agent_harness.runtime import product_generation
+expected_codex_binary = Path({str(fake_codex)!r})
+original_compose = product_generation.compose_codex_runner
+def compose_with_short_timeout(settings, *args, **kwargs):
+    assert settings.codex_binary == expected_codex_binary
+    composition = original_compose(settings, *args, **kwargs)
+    runner_settings = replace(composition.runner_settings, attempt_timeout_seconds=15)
+    return replace(composition, runner_settings=runner_settings)
+product_generation.compose_codex_runner = compose_with_short_timeout
+sys.argv = ["product_systemd_test_owner_process", *sys.argv[1:]]
+from agent_harness.runtime.product_systemd_test_owner_process import main
+raise SystemExit(main())
+"""
+    original_popen = subprocess.Popen
+
+    def timeout_owner_popen(args: Any, *pargs: Any, **kwargs: Any) -> subprocess.Popen[Any]:
+        if (
+            isinstance(args, (list, tuple))
+            and len(args) > 3
+            and list(args[1:4])
+            == ["-I", "-m", "agent_harness.runtime.product_systemd_test_owner_process"]
+        ):
+            args = [args[0], "-I", "-c", timeout_bootstrap, *args[4:]]
+        return original_popen(args, *pargs, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", timeout_owner_popen)
+    try:
+        started = controller.start(
+            _runtime_command("command.installed-systemd-timeout.start", "START", 0)
+        )
+        assert started.wait_status == "RESOLVED"
+        assert started.command is not None and started.command.outcome == "SUCCEEDED"
+        first_owner = started.inspection.head.owner if started.inspection.head is not None else None
+        assert first_owner is not None and first_owner.state == "RUNNING"
+        assert first_owner.execution_basis == "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"
+        runner = next(
+            binding.runner for binding in resources.bindings if binding.project_id == project_id
+        )
+        assert isinstance(runner, ProductRunner)
+        task_key = asyncio.run(
+            runner.submit(
+                task_id="task.installed-systemd-timeout",
+                goal="Hold one local fake Codex turn until its request timeout.",
+                acceptance_criteria=("The active fake turn times out exactly once.",),
+                snapshot_id="snapshot.installed-systemd-timeout-test",
+            )
+        )
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            try:
+                if ready_marker.read_bytes() == b"ready\n":
+                    break
+            except FileNotFoundError:
+                pass
+            time.sleep(0.05)
+        assert ready_marker.read_bytes() == b"ready\n"
+
+        deadline = time.monotonic() + 60
+        stored = None
+        while time.monotonic() < deadline:
+            stored = resources.tasks.get_task(task_key)
+            if stored is not None and stored.task.state in (
+                "WAITING_FOR_APPROVAL",
+                "COMPLETED",
+                "FAILED",
+                "CANCELLED",
+            ):
+                break
+            time.sleep(0.05)
+        assert stored is not None and stored.task.state == "FAILED"
+        assert stored.closure is not None and stored.closure.run_state == "FAILED"
+        assert stored.review is None
+        assert interrupt_marker.read_bytes() == b"ready\n"
+        scope = stored.current_run
+        assert scope is not None
+        failed_run = resources.execution.get_run_bundle(scope)
+        assert failed_run is not None
+        assert failed_run.bundle.run.state == "FAILED"
+        assert len(failed_run.bundle.steps) == 1
+        step = failed_run.bundle.steps[0]
+        assert step.state == "FAILED" and step.finished_at is not None
+        assert len(failed_run.bundle.attempts) == 1
+        attempt = failed_run.bundle.attempts[0]
+        assert attempt.outcome == "FAILED"
+        assert attempt.started_at is not None and attempt.finished_at is not None
+        invocation = resources.invocations.get_invocation_for_attempt(scope, attempt.attempt_id)
+        assert invocation is not None and invocation.receipt is not None
+        assert invocation.plan.request.timeout_seconds == 15
+        result = invocation.receipt.response.exchange.result
+        assert result is not None
+        assert result.outcome == "FAILED"
+        assert result.error is not None and result.error.kind == "TIMEOUT"
+        assert result.effects == "NONE"
+        assert result.process_terminated is True
+        assert result.started_at is not None and result.finished_at is not None
+        assert invocation.receipt.response.actions == ()
+
+        process_uses = resources.invocations.list_process_uses(RUNTIME, 1, limit=16)
+        assert process_uses.next_cursor is None
+        task_uses = [
+            record
+            for record in process_uses.records
+            if json.loads(record.intent.intent_payload)["purpose"] == "TASK_ATTEMPT"
+        ]
+        assert len(task_uses) == 1
+        task_use = task_uses[0]
+        task_use_intent = json.loads(task_use.intent.intent_payload)
+        assert task_use_intent["invocation_key"] == invocation.key.model_dump(mode="json")
+        assert task_use.intent.unit_name.endswith(".scope")
+        assert [event.event_kind for event in task_use.events] == ["OBSERVED"]
+        assert task_use.intent.unit_name not in asyncio.run(
+            list_profile_units(scope_settings, "profile.codex")
+        )
+
+        stopped = controller.stop(
+            _runtime_command("command.installed-systemd-timeout.stop", "STOP", 1)
+        )
+        assert stopped.wait_status == "RESOLVED"
+        assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+        assert stopped.child_exit_code == 0
+        assert stopped.inspection.lock_status == "AVAILABLE"
+        assert asyncio.run(list_profile_units(scope_settings, "profile.codex")) == ()
+
+        restarted = controller.start(
+            _runtime_command("command.installed-systemd-timeout.restart", "START", 1)
+        )
+        assert restarted.wait_status == "RESOLVED"
+        assert restarted.command is not None and restarted.command.outcome == "SUCCEEDED"
+        second_owner = (
+            restarted.inspection.head.owner if restarted.inspection.head is not None else None
+        )
+        assert second_owner is not None and second_owner.identity.generation == 2
+        reopened_task = resources.tasks.get_task(task_key)
+        assert reopened_task == stored
+        reopened_run = resources.execution.get_run_bundle(scope)
+        assert reopened_run == failed_run
+        reopened_invocation = resources.invocations.get_invocation_for_attempt(
+            scope, attempt.attempt_id
+        )
+        assert reopened_invocation == invocation
+        assert resources.invocations.list_process_uses(RUNTIME, 2, limit=16).records == ()
+        final_stop = controller.stop(
+            _runtime_command("command.installed-systemd-timeout.final-stop", "STOP", 2)
+        )
+        assert final_stop.wait_status == "RESOLVED"
+        assert final_stop.command is not None and final_stop.command.outcome == "SUCCEEDED"
+    finally:
+        ready_marker.unlink(missing_ok=True)
+        interrupt_marker.unlink(missing_ok=True)
         for candidate in controller._candidates:
             if candidate.process.poll() is None:
                 candidate.process.terminate()
