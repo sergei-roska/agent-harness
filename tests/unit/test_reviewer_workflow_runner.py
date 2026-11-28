@@ -235,3 +235,64 @@ async def test_changed_byte_under_the_same_identity_is_refused(
     with pytest.raises(ValueError):
         decode_document(HandoffDocument, good.replace(b'"round_number":1', b'"round_number": 1'))
     assert step_agents(env) == ["agent.alpha", "agent.rev"]
+
+
+async def test_reviewer_report_lost_ack_recovers_without_duplicate_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_harness.core import product_runner_workflow
+
+    env = make_env(tmp_path, limits=LIMITS, reviewer=True)
+    await submit(env)
+    developer(env, 1)
+    reviewer(env, "REJECT")
+    publisher: Any = getattr(product_runner_workflow, "publish_validation_artifact")
+
+    def lose_report_ack(record: Any, *args: Any, **kwargs: Any) -> Any:
+        result = publisher(record, *args, **kwargs)
+        if record.artifact_id == "artifact.reviewer_report.1":
+            raise LostAck
+        return result
+
+    monkeypatch.setattr(product_runner_workflow, "publish_validation_artifact", lose_report_ack)
+    with pytest.raises(LostAck):
+        await env.runner.run(env.key())
+    monkeypatch.setattr(product_runner_workflow, "publish_validation_artifact", publisher)
+
+    report = stored(env, "artifact.reviewer_report.1")
+    assert decode_document(ReviewerReportDocument, report).verdict == "REJECT"
+    assert step_agents(env) == ["agent.alpha", "agent.rev"]
+    assert len(env.bundle().attempts) == 2
+    assert len(env.contexts) == 2
+    reviewer_attempt = env.bundle().attempts[1]
+    invocation = env.invocation_store.get_invocation_for_attempt(
+        env.bundle().run.scope, reviewer_attempt.attempt_id
+    )
+    assert invocation is not None
+
+    developer(env, 2)
+    reviewer(env, "APPROVE")
+    restarted = env.new_runner()
+    assert restarted is not env.runner
+    assert (await restarted.run(env.key())).status == "WAITING_FOR_APPROVAL"
+    assert step_agents(env) == ["agent.alpha", "agent.rev", "agent.alpha", "agent.rev"]
+    assert len(env.contexts) == 4 and len(env.bundle().attempts) == 4
+    assert stored(env, "artifact.reviewer_report.1") == report
+    assert (
+        env.invocation_store.get_invocation_for_attempt(
+            env.bundle().run.scope, reviewer_attempt.attempt_id
+        )
+        == invocation
+    )
+    artifact_ids = [artifact.artifact_id for artifact in env.bundle().artifacts]
+    task_ids = [ref.artifact_id for ref in env.head().task.validation_artifact_refs]
+    for artifact_id in (
+        "artifact.reviewer_report.1",
+        "artifact.handoff.to_reviewer.1",
+        "artifact.handoff.to_developer.1",
+        "artifact.handoff.to_reviewer.2",
+        "artifact.reviewer_report.2",
+    ):
+        assert artifact_ids.count(artifact_id) == 1
+        assert task_ids.count(artifact_id) == 1
+    assert env.head().review is None
