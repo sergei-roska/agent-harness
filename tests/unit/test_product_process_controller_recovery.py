@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -1485,11 +1486,13 @@ def _exercise_installed_wheel_ack_loss_recovery(
     tmp_path: Path,
     *,
     method: Literal["thread/start", "turn/start", "authorized-action", "unknown-unit"],
+    include_runnable_task: bool = False,
 ) -> None:
     # "authorized-action" is a turn/start whose in-flight Attempt also holds one journaled ALLOW
     # decision with no settled outcome; the generation 1 owner dies while the fake AppServer holds.
     # "unknown-unit" is the turn/start case plus a live inventory row that no retained
     # process-use intent names, present while the first recovery START runs.
+    assert not include_runnable_task or method == "authorized-action"
     request_method = "thread/start" if method == "thread/start" else "turn/start"
     checkout = Path(__file__).resolve().parents[2]
     package_path = Path(agent_harness.__file__).resolve()
@@ -1527,6 +1530,8 @@ def _exercise_installed_wheel_ack_loss_recovery(
         codex_binary=str(fake_codex),
         support_binary=str(support_binary),
     )
+    if method == "authorized-action":
+        seed_eligible(profiles_root, "profile.codex")
 
     from agent_harness.contracts import GlobalInstructionBundle, ProductTaskResumeRequest
     from agent_harness.core.product_runner import ProductRunner
@@ -1664,7 +1669,7 @@ def handle(request):
     try:
         append_durably(marker, payload, os.O_EXCL)
     except FileExistsError:
-        pass
+        return original_handle(request)
     server._respond(
         request.get("id"),
         {"turn": {"id": server._TURN_ID, "items": [], "status": "inProgress"}},
@@ -1717,6 +1722,9 @@ subprocess.Popen = intercept_fake_codex
 sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
         )
     unit_call_log = tmp_path / "exact-unit-calls.jsonl"
+    recovery_gate_entered = tmp_path / "recovery-scan-gate-entered"
+    recovery_gate_release = tmp_path / "recovery-scan-gate-release"
+    recovery_gate_bootstrap = ordered_identity_bootstrap
     unit_call_bootstrap = f"""import json, sys
 from pathlib import Path
 from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
@@ -1739,11 +1747,19 @@ from agent_harness.runtime.product_offline_owner_process import main
 raise SystemExit(main())
 """
     original_popen = subprocess.Popen
-    injection = {"order_identities": False, "log_unit_calls": False}
+    injection = {
+        "order_identities": False,
+        "log_unit_calls": False,
+        "gate_recovery_scan": False,
+    }
 
     def ordered_popen(args: Any, *pargs: Any, **kwargs: Any) -> subprocess.Popen[Any]:
         if (
-            (injection["order_identities"] or injection["log_unit_calls"])
+            (
+                injection["order_identities"]
+                or injection["log_unit_calls"]
+                or injection["gate_recovery_scan"]
+            )
             and isinstance(args, (list, tuple))
             and len(args) > 3
             and list(args[1:4])
@@ -1753,7 +1769,11 @@ raise SystemExit(main())
                 sys.executable,
                 "-I",
                 "-c",
-                unit_call_bootstrap if injection["log_unit_calls"] else ordered_identity_bootstrap,
+                unit_call_bootstrap
+                if injection["log_unit_calls"]
+                else recovery_gate_bootstrap
+                if injection["gate_recovery_scan"]
+                else ordered_identity_bootstrap,
                 str(profiles_root),
                 *args[4:],
             ]
@@ -1780,9 +1800,30 @@ raise SystemExit(main())
     try:
         subprocess.Popen = ordered_popen  # type: ignore[misc, assignment]
         injection["order_identities"] = True
-        started = controller.start(
-            _runtime_command("command.turn-start-ack-loss.start", "START", 0)
+        start_command = _runtime_command(
+            "command.turn-start-ack-loss.start", "START", 0, seconds=60
         )
+        started = controller.start(start_command)
+        if method == "authorized-action":
+            assert started.spawned_candidate
+            start_candidates = [
+                candidate
+                for candidate in controller._candidates
+                if candidate.command_id == start_command.command_id
+            ]
+            assert len(start_candidates) == 1
+            start_deadline = time.monotonic() + 45
+            while started.wait_status == "TIMED_OUT" and time.monotonic() < start_deadline:
+                assert started.command is not None
+                assert started.command.outcome in ("PENDING", "SUCCEEDED")
+                started = controller.start(start_command)
+                assert not started.spawned_candidate
+                start_candidates = [
+                    candidate
+                    for candidate in controller._candidates
+                    if candidate.command_id == start_command.command_id
+                ]
+                assert len(start_candidates) == 1
         injection["order_identities"] = False
         assert started.wait_status == "RESOLVED"
         assert started.command is not None and started.command.outcome == "SUCCEEDED"
@@ -1864,6 +1905,26 @@ raise SystemExit(main())
             assert authorized_entries[1].intent.action_id == authorized_action_id
             assert authorized_entries[1].decision is not None
             assert authorized_entries[1].decision.allowed is True
+        second_task_key = None
+        second_scope = None
+        before_second_run = None
+        if include_runnable_task:
+            second_task_key = asyncio.run(
+                runner.submit(
+                    task_id="task.p3-multitask-independent",
+                    goal="Complete an unrelated local fake Codex Task.",
+                    acceptance_criteria=("The unrelated fake Task reaches review.",),
+                    snapshot_id=f"snapshot.{method.replace('/', '-')}-ack-loss",
+                )
+            )
+            second_task = resources.tasks.get_task(second_task_key)
+            assert second_task is not None and second_task.task.state == "RUNNING"
+            second_scope = second_task.current_run
+            assert second_scope is not None
+            before_second_run = resources.execution.get_run_bundle(second_scope)
+            assert before_second_run is not None
+            assert before_second_run.bundle.steps == ()
+            assert before_second_run.bundle.attempts == ()
         original_invocation = resources.invocations.get_invocation_for_attempt(
             scope, original_attempt.attempt_id
         )
@@ -1891,6 +1952,28 @@ raise SystemExit(main())
         ]
         assert len(task_uses) == 1
         old_task_use = task_uses[0]
+        if include_runnable_task:
+            recovery_gate_bootstrap = ordered_identity_bootstrap.replace(
+                'sys.argv = ["product_offline_owner_process", *sys.argv[2:]]',
+                f"""from pathlib import Path
+import time
+from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
+gate_entered = Path({str(recovery_gate_entered)!r})
+gate_release = Path({str(recovery_gate_release)!r})
+original_stop = ProductOfflineComposition.stop_exact_unit
+async def gated_stop(self, intent, *rest):
+    if intent.unit_name == {old_task_use.intent.unit_name!r}:
+        gate_entered.write_bytes(b"entered\\n")
+        deadline = time.monotonic() + 30
+        while not gate_release.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        if not gate_release.exists():
+            raise TimeoutError("test recovery scan gate was not released")
+    return await original_stop(self, intent, *rest)
+ProductOfflineComposition.stop_exact_unit = gated_stop
+sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
+            )
+            assert recovery_gate_bootstrap != ordered_identity_bootstrap
         assert old_task_use.events[-1].event_kind == "OBSERVED"
         inventory_entry = (
             profiles_root
@@ -2006,7 +2089,71 @@ raise SystemExit(main())
             unknown_process.kill()
             unknown_process.wait(timeout=10)
             unknown_entry.unlink()
-        recovered = controller.start(retry)
+        if include_runnable_task:
+            assert second_task_key is not None and second_scope is not None
+            injection["gate_recovery_scan"] = True
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                recovery_future = executor.submit(controller.start, retry)
+                try:
+                    gate_deadline = time.monotonic() + 30
+                    while not recovery_gate_entered.exists() and time.monotonic() < gate_deadline:
+                        time.sleep(0.01)
+                    assert recovery_gate_entered.read_bytes() == b"entered\n"
+                    assert not recovery_future.done()
+                    gated_head = resources.control.get_head()
+                    assert gated_head.last_generation == 1
+                    assert gated_head.owner is not None
+                    assert gated_head.owner.identity.generation == 1
+                    assert gated_head.owner.state == "RECOVERY_REQUIRED"
+                    gated_second_task = resources.tasks.get_task(second_task_key)
+                    assert gated_second_task is not None
+                    assert gated_second_task.task.state == "RUNNING"
+                    assert gated_second_task.current_run == second_scope
+                    gated_second_run = resources.execution.get_run_bundle(second_scope)
+                    assert gated_second_run is not None
+                    assert gated_second_run.bundle.steps == ()
+                    assert gated_second_run.bundle.attempts == ()
+                    gated_process_uses = resources.invocations.list_process_uses(
+                        RUNTIME, 1, limit=16
+                    )
+                    assert gated_process_uses.records == before_process_use_records
+                    gated_requests = [
+                        json.loads(line)
+                        for line in (
+                            profiles_root
+                            / "profile.codex"
+                            / "codex"
+                            / ".agent-harness-offline-turn-start-log"
+                        )
+                        .read_bytes()
+                        .splitlines()
+                    ]
+                    assert len(gated_requests) == 1
+                finally:
+                    recovery_gate_release.write_bytes(b"released\n")
+                recovered = recovery_future.result(timeout=60)
+            injection["gate_recovery_scan"] = False
+        else:
+            recovered = controller.start(retry)
+        if method == "authorized-action":
+            recovery_candidates = [
+                candidate
+                for candidate in controller._candidates
+                if candidate.command_id == retry.command_id
+            ]
+            assert len(recovery_candidates) == 1
+            recovery_deadline = time.monotonic() + 45
+            while recovered.wait_status == "TIMED_OUT" and time.monotonic() < recovery_deadline:
+                assert recovered.command is not None
+                assert recovered.command.outcome in ("PENDING", "SUCCEEDED")
+                recovered = controller.start(retry)
+                assert not recovered.spawned_candidate
+                recovery_candidates = [
+                    candidate
+                    for candidate in controller._candidates
+                    if candidate.command_id == retry.command_id
+                ]
+                assert len(recovery_candidates) == 1
         assert recovered.wait_status == "RESOLVED", (
             recovered.wait_status,
             recovered.command,
@@ -2138,8 +2285,122 @@ raise SystemExit(main())
             assert retained_original.phase == "DISPATCHED"
             assert retained_original.receipt is None
 
+        final_generation = 2
+        if include_runnable_task:
+            assert second_task_key is not None and second_scope is not None
+            second_deadline = time.monotonic() + 30
+            completed_second_task = None
+            while time.monotonic() < second_deadline:
+                completed_second_task = resources.tasks.get_task(second_task_key)
+                if (
+                    completed_second_task is not None
+                    and completed_second_task.task.state == "WAITING_FOR_APPROVAL"
+                ):
+                    break
+                time.sleep(0.05)
+            assert completed_second_task is not None
+            assert completed_second_task.task.state == "WAITING_FOR_APPROVAL"
+            completed_second_run = resources.execution.get_run_bundle(second_scope)
+            assert completed_second_run is not None
+            assert len(completed_second_run.bundle.steps) == 1
+            assert completed_second_run.bundle.steps[0].state == "COMPLETED"
+            assert len(completed_second_run.bundle.attempts) == 1
+            second_attempt = completed_second_run.bundle.attempts[0]
+            assert second_attempt.outcome == "SUCCEEDED"
+            second_invocation = resources.invocations.get_invocation_for_attempt(
+                second_scope, second_attempt.attempt_id
+            )
+            assert second_invocation is not None and second_invocation.receipt is not None
+            second_result = second_invocation.receipt.response.exchange.result
+            assert second_result is not None and second_result.outcome == "SUCCEEDED"
+
+            turn_start_log = (
+                profiles_root / "profile.codex" / "codex" / ".agent-harness-offline-turn-start-log"
+            )
+            requests_before_restart = [
+                json.loads(line) for line in turn_start_log.read_bytes().splitlines()
+            ]
+            assert len(requests_before_restart) == 2
+            assert [item["request"]["method"] for item in requests_before_restart] == [
+                "turn/start",
+                "turn/start",
+            ]
+            assert requests_before_restart[0]["pid"] == retained_marker["pid"]
+
+            second_owner_process = controller._candidates[-1].process
+            second_owner_process.kill()
+            second_owner_process.wait(timeout=10)
+            restart_command = _runtime_command(
+                "command.authorized-action-multitask.recover-again", "START", 2, seconds=60
+            )
+            recovered_again = controller.start(restart_command)
+            restart_candidates = [
+                candidate
+                for candidate in controller._candidates
+                if candidate.command_id == restart_command.command_id
+            ]
+            assert len(restart_candidates) == 1
+            restart_deadline = time.monotonic() + 45
+            while (
+                recovered_again.wait_status == "TIMED_OUT" and time.monotonic() < restart_deadline
+            ):
+                assert recovered_again.command is not None
+                assert recovered_again.command.outcome in ("PENDING", "SUCCEEDED")
+                recovered_again = controller.start(restart_command)
+                assert not recovered_again.spawned_candidate
+                restart_candidates = [
+                    candidate
+                    for candidate in controller._candidates
+                    if candidate.command_id == restart_command.command_id
+                ]
+                assert len(restart_candidates) == 1
+            assert recovered_again.wait_status == "RESOLVED"
+            assert recovered_again.command is not None
+            assert recovered_again.command.outcome == "SUCCEEDED"
+            third_owner = (
+                recovered_again.inspection.head.owner
+                if recovered_again.inspection.head is not None
+                else None
+            )
+            assert third_owner is not None
+            assert third_owner.identity.generation == 3
+            assert third_owner.state == "RUNNING"
+
+            repeated_task_a = resources.tasks.get_task(task_key)
+            assert repeated_task_a is not None and repeated_task_a.task.state == "RECOVERING"
+            repeated_run_a = resources.execution.get_run_bundle(scope)
+            assert repeated_run_a is not None and len(repeated_run_a.bundle.attempts) == 1
+            assert repeated_run_a.bundle.attempts[0] == stored_original
+            assert [
+                (item.intent.action_id, item.outcome)
+                for item in repeated_run_a.bundle.actions
+                if item.intent.attempt_id == original_attempt.attempt_id
+            ] == [(authorized_action_id, "UNKNOWN")]
+            assert (
+                resources.invocations.get_live_actions_for_attempt(
+                    scope, original_attempt.attempt_id
+                )
+                == authorized_entries
+            )
+            assert resources.execution.get_run_bundle(second_scope) == completed_second_run
+            assert (
+                resources.invocations.get_invocation_for_attempt(
+                    second_scope, second_attempt.attempt_id
+                )
+                == second_invocation
+            )
+            requests_after_restart = [
+                json.loads(line) for line in turn_start_log.read_bytes().splitlines()
+            ]
+            assert requests_after_restart == requests_before_restart
+            final_generation = 3
+
         stopped = controller.stop(
-            _runtime_command(f"command.{method.replace('/', '-')}-ack-loss.stop", "STOP", 2)
+            _runtime_command(
+                f"command.{method.replace('/', '-')}-ack-loss.stop",
+                "STOP",
+                final_generation,
+            )
         )
         assert stopped.wait_status == "RESOLVED"
         assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
@@ -2158,7 +2419,8 @@ raise SystemExit(main())
                 .read_bytes()
                 .splitlines()
             ]
-            assert [item["request"]["method"] for item in requests] == ["turn/start"]
+            assert len(requests) == (2 if include_runnable_task else 1)
+            assert all(item["request"]["method"] == "turn/start" for item in requests)
             assert requests[0]["pid"] == retained_marker["pid"]
             parked = resources.tasks.get_task(task_key)
             assert parked is not None and parked.task.state == "RECOVERING"
@@ -2166,9 +2428,21 @@ raise SystemExit(main())
             parked_run = resources.execution.get_run_bundle(scope)
             assert parked_run is not None and len(parked_run.bundle.attempts) == 1
             assert parked_run.bundle.attempts[0].outcome == "UNKNOWN"
+            if include_runnable_task:
+                assert second_task_key is not None and second_scope is not None
+                second_stored = resources.tasks.get_task(second_task_key)
+                assert second_stored is not None
+                assert second_stored.task.state == "WAITING_FOR_APPROVAL"
+                second_final_run = resources.execution.get_run_bundle(second_scope)
+                assert second_final_run is not None
+                assert len(second_final_run.bundle.steps) == 1
+                assert len(second_final_run.bundle.attempts) == 1
     finally:
         injection["order_identities"] = False
         injection["log_unit_calls"] = False
+        injection["gate_recovery_scan"] = False
+        if include_runnable_task:
+            recovery_gate_release.write_bytes(b"released\n")
         subprocess.Popen = original_popen  # type: ignore[misc]
         if unknown_process is not None and unknown_process.poll() is None:
             unknown_process.kill()
@@ -2228,6 +2502,14 @@ def test_installed_wheel_unknown_authorized_action_parks_task_without_replay(
     tmp_path: Path,
 ) -> None:
     _exercise_installed_wheel_ack_loss_recovery(tmp_path, method="authorized-action")
+
+
+def test_installed_wheel_recovery_scans_unknown_task_before_dispatching_unrelated_task(
+    tmp_path: Path,
+) -> None:
+    _exercise_installed_wheel_ack_loss_recovery(
+        tmp_path, method="authorized-action", include_runnable_task=True
+    )
 
 
 @pytest.mark.parametrize(
