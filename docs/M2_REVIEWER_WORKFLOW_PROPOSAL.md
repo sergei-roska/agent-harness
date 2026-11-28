@@ -1,14 +1,18 @@
 # M2 Developer to Reviewer/Tester workflow proposal
 
 Status: independently reviewed and user-approved on 2026-11-10. This document defines the M2-W2
-workflow contract. Implementation status (2026-11-24): slices 1-5 are implemented offline with fake
-Roles (MASTER_PLAN sections 321 and 332); slice 6 (graph) and slice 7 (live dispatch, Role
-activation) remain open. It does not activate either Role, authorize a Task, or establish
-live-provider eligibility.
+workflow contract, including the accepted round policy below. Implementation status (2026-11-28):
+offline fake-Role components in slices 1-5 are implemented (MASTER_PLAN sections 321 and 332), but
+integrated durable-store recovery for cross-Role verdict/request/handoff, cancellation, revocation
+and restart evidence remains open; W2 is not accepted. Accepted A01 was amended on 2026-11-24: the
+ProductRunner loop derives workflow state from the stores on each visit. A Product LangGraph graph
+and checkpoint projection are superseded and are not required unless a later decision justifies
+them. This proposal does not activate either Role or authorize any Task or live provider use.
 
 The proposal builds on the individually approved [Reviewer/Tester v1](roles/reviewer-tester.md),
-the [M2 runner design](M2_RUNNER_DESIGN.md), the [PRODUCT closure rules](PRODUCT_CLOSURE.md), the
-[offline graph bridge](OFFLINE_RUN_GRAPH.md), and the [M2 delivery plan](M2_DELIVERY_PLAN.md).
+the [M2 runner design](M2_RUNNER_DESIGN.md), the [PRODUCT closure rules](PRODUCT_CLOSURE.md), and
+the [M2 delivery plan](M2_DELIVERY_PLAN.md). The accepted Product workflow follows A01's
+store-derived ProductRunner path; the offline graph bridge remains relevant only to fixture paths.
 
 ## Purpose and boundary
 
@@ -18,10 +22,11 @@ criteria and retained verification evidence. An actionable REJECT returns its fi
 Developer for bounded rework. The user's existing review decision remains the only acceptance
 that can complete the Task.
 
-This proposal covers role ordering, review-round limits, durable verdict evidence, checkpoint
+This proposal covers role ordering, review-round limits, durable verdict evidence, store
 reconciliation, and stop conditions. It does not register or activate a Role, add a catalog entry,
 create a calibration Task, authorize live provider use, add UI, or change the fixture Task path.
-W2 implementation remains subject to its P3, R1, T1 and per-Role activation dependencies.
+W2 acceptance remains subject to integrated recovery evidence and its P3, R1, T1 and per-Role
+activation dependencies.
 
 ## Binding behavior
 
@@ -40,22 +45,21 @@ W2 implementation remains subject to its P3, R1, T1 and per-Role activation depe
   USER_REVIEW report, Task closure evidence, or user acceptance. The user still reviews the exact
   latest result and records the existing APPROVED or REJECTED decision.
 - Use the existing Task states. Keep the Task RUNNING while the internal role sequence is active.
-  The current single-Step runner publishes a Developer result and enters WAITING_FOR_APPROVAL; W2
-  must add a graph-facing role-boundary outcome that defers this final transition until the internal
-  sequence ends. Do not reopen the user review wait to dispatch the Reviewer/Tester.
+  The ProductRunner must defer the WAITING_FOR_APPROVAL transition until the internal sequence
+  ends. Do not reopen the user review wait to dispatch the Reviewer/Tester.
 - Enter WAITING_FOR_APPROVAL only after an internal APPROVE, an exhausted review limit, an unchanged
   Developer result after REJECT, or a semantic report-validation failure from a settled successful
   Reviewer Step. At that boundary every Attempt must be terminal and the last Step must be COMPLETED,
   as required by PRODUCT closure. A failed or cancelled Step follows the existing runner outcome;
   it does not enter user review. An ambiguous or contradictory Task, Run, invocation, artifact or
-  checkpoint fact remains RECOVERING and cannot enter user review.
+  store fact remains RECOVERING and cannot enter user review.
 - The generic Task transition table permits WAITING_FOR_APPROVAL to RUNNING, but that transition is
   not dispatch authority. The Product runner and owner must refuse any dispatch from that state until
   the exact TaskReviewDecision is durably stored and existing review recovery rules are satisfied.
 - Existing Task attempt, turn, authorization, quota, cancellation, recovery and process-use limits
   remain authoritative. The workflow does not enlarge them or retry an ambiguous provider effect.
 
-## Proposed review-round policy
+## Accepted review-round policy
 
 A completed review round is one validated, durably retained Reviewer/Tester verdict against one
 specific Developer result. An Attempt that is waiting, failed before producing a report, cancelled,
@@ -71,7 +75,7 @@ quota and recovery rules.
 | REJECT with no changed result | Stop automated role work and enter WAITING_FOR_APPROVAL | Do not spend another Reviewer turn on the same commit and result bytes. |
 | Malformed or semantically mismatched report from a settled successful Reviewer Step | Retain a diagnostic validation artifact and enter WAITING_FOR_APPROVAL only when all Attempts are terminal and the last Step is COMPLETED | The exact Developer result remains available for direct user review; record that no valid Reviewer/Tester verdict exists. Never treat malformed output as APPROVE or REJECT. |
 | Failed or cancelled Reviewer Step | Follow the existing runner outcome | Do not count a review round or move the Task to user review unless a later terminal state has a COMPLETED last Step. |
-| Contradictory durable Task, Run, invocation, artifact or checkpoint facts | Keep the Task RECOVERING | Reconcile exact evidence before user review or any new dispatch. |
+| Contradictory durable Task, Run, invocation or artifact facts | Keep the Task RECOVERING | Reconcile exact evidence before user review or any new dispatch. |
 | Ambiguous Reviewer Attempt | Keep the Task RECOVERING | Require normal exact process/effect reconciliation before any continuation. |
 
 The existing per-Task model-turn cap still applies to both Roles. A limit reached under the existing
@@ -82,9 +86,10 @@ budget.
 
 TaskStore and the exact Run execution history remain authoritative for business state. The provider
 invocation journal remains authoritative for provider dispatch and responses. Artifact metadata and
-verified bytes remain authoritative for report identity and content. LangGraph checkpoints are a
-projection of these stores and cannot authorize a transition, count a verdict, or trigger a dispatch
-by themselves.
+verified bytes remain authoritative for report identity and content. On each ProductRunner visit,
+derive the next workflow state from these stored facts; in-memory loop state cannot authorize a
+transition, count a verdict, or trigger a dispatch by itself. A Product graph/checkpoint projection
+is superseded by accepted A01 and is not part of this contract.
 
 The workflow uses typed, canonical artifacts declared in Task validation references and exact Run
 history:
@@ -117,8 +122,9 @@ history:
    and head commit to bind the canonical report, ignoring any echoed request or result identities.
    The report carries exactly one APPROVE or REJECT verdict, criterion-linked findings, reviewed
    checks, criterion-to-evidence mapping, and limits. Persist its bytes and metadata, declare it in
-   the Task validation references and Run history, and only then advance the graph checkpoint. A
-   malformed or semantically mismatched response is retained as a diagnostic, not a verdict; it may
+   the Task validation references and Run history, then derive the next outcome from those durable
+   facts on the next runner visit. A malformed or semantically mismatched response is retained as a
+   diagnostic, not a verdict; it may
    enter user review only if the Reviewer Step is COMPLETED and all Attempts are terminal. Durable
    identity contradictions remain RECOVERING.
 7. Give each request, handoff and report a deterministic identity. Request identity binds Task, Run,
@@ -127,10 +133,10 @@ history:
    exact prior bytes and metadata; changed bytes under the same identity are a conflict. Report
    publication and Task/Run writes are separate operations and must be reconciled, never assumed
    atomic.
-8. Derive the current round, target result and next node from the Task journal, Run bundle, pinned
-   snapshot, invocation records and exact request, handoff, report or diagnostic artifacts.
-   Checkpoint data is accepted only after those facts agree. A missing or inconsistent artifact,
-   Attempt, Role binding, result commit or checkpoint claim blocks dispatch and requires recovery.
+8. Derive the current round, target result and next action from the Task journal, Run bundle, pinned
+   snapshot, invocation records and exact request, handoff, report or diagnostic artifacts. A
+   missing or inconsistent artifact, Attempt, Role binding or result commit blocks dispatch and
+   requires recovery. No graph checkpoint or cached workflow state may supply missing authority.
 
 The Reviewer/Tester report uses a distinct REVIEWER_ROLE report kind. It is not the existing
 USER_REVIEW report or the Task's immutable user review fact. The latest Developer change report
@@ -139,15 +145,16 @@ remains the object of user review and Task closure.
 ## Recovery and failure rules
 
 - A crash before the review request artifact is committed leaves no Reviewer/Tester authority. The
-  graph can rebuild from the retained Developer result and finish the same idempotent request write.
+  next ProductRunner visit derives the same request from the retained Developer result and retries
+  only the same idempotent request write.
 - A crash after the request artifact but before Reviewer dispatch reuses that exact request and
   registers or dispatches only under a fresh valid owner admission and normal invocation rules.
 - A dispatched Reviewer Attempt without a settled receipt remains unresolved. Recovery may prove
   an exact no-dispatch result or settle the retained response; it must never infer that a missing
   response means no effect or issue a second turn.
-- A settled report committed before checkpoint is read back and validated, then the graph advances
-  without another Reviewer Attempt. A graph checkpoint ahead of durable Task, Run or artifact facts
-  is rejected and rebuilt only from exact authoritative facts.
+- A settled report retained before a crash is read back and validated on the next visit, without
+  another Reviewer Attempt. The runner reconstructs its next action only from exact authoritative
+  Task, Run, invocation and artifact facts.
 - A REJECT report and its handoff artifact are durable before the Developer rework Step is
   appended. If the Developer does not produce a different result commit and digest, stop the
   automatic loop as described in the round table.
@@ -164,14 +171,15 @@ remains the object of user review and Task closure.
 ## Proposed acceptance evidence
 
 The protocol was independently reviewed and the user approved its round count and exhaustion
-policy on 2026-11-10. Implementation acceptance should use fake Role/provider fixtures and cover:
+policy on 2026-11-10. Integrated W2 acceptance remains open. Evidence should use fake Role/provider
+fixtures and cover:
 
 - the fixed Developer then Reviewer/Tester order and exact Task/Role/revision/input binding;
 - immutable read-only review context and mechanical refusal of write, shell and network tools;
 - durable request and report identities, report parsing, criterion mapping, exact result digest and
   commit binding, replay and conflicting-byte refusal;
 - each crash point around review request, Reviewer Attempt dispatch/response, report publication,
-  Task/Run reference writes, graph checkpoint and Developer handoff;
+  Task/Run reference writes and Developer handoff, including exact replay and RECOVERING outcomes;
 - round counts, two rework returns, the third REJECT, unchanged-result refusal, malformed reports,
   closure preconditions for the user-review boundary, and user review remaining mandatory after
   internal APPROVE or REJECT;
@@ -198,49 +206,52 @@ already part of the individually approved v1 definition and are recorded here as
 
 ## Implementation slices
 
-This section orders the implementation. It adds no behavior to the approved contract above. Each
-slice is offline, uses fake Role and provider fixtures, and is accepted on its own checks before
-the next starts. Durable storage and restart acceptance (slices 3 to 6) remain subject to the P3,
-R1 and T1 dependencies; live operation (slice 7) also needs S2 and each Role's separate activation.
+The sequence below records the original implementation boundaries; it adds no behavior to the
+approved contract above. Slices 1-5 have offline implementation evidence in MASTER_PLAN sections
+321 and 332, but component checks do not establish integrated W2 acceptance. Cross-Role verdict,
+request and handoff recovery, cancellation, revocation and restart evidence remain open under the
+P3, R1 and T1 dependencies. Live operation remains separately gated by S2, each Role's activation
+and explicit Task authorization.
 
-1. Pure round model (implemented, unwired). Boundary: `contracts/reviewer_workflow.py` (typed fact
+1. Pure round model (implemented). Boundary: `contracts/reviewer_workflow.py` (typed fact
    values, fixed round policy) and `core/reviewer_workflow.py` (event-sourced state, legal
    transition function, exact replay, cancellation/STOP handling, closure authorization). Result:
    illegal transitions, a fourth round, a third rework return, a Reviewer-authored result and
    closure without the stored user review are refused. Checks: table-driven transition tests,
    replay versus conflict tests, a bounded exhaustive search and a seeded random walk over the
-   round bounds. No storage, graph, provider or Role activation.
-2. Canonical artifacts and identities. Boundary: canonical bytes, decoders and golden digests for
-   the review request, handoff, REVIEWER_ROLE report and diagnostic artifacts, plus deterministic
-   request, handoff and report identities as in "Durable facts and ordering" items 2, 4 and 7.
+   round bounds. The model is not itself dispatch authority.
+2. Canonical artifacts and identities (implemented offline). Boundary: canonical bytes, decoders
+   and golden digests for the review request, handoff, REVIEWER_ROLE report and diagnostic
+   artifacts, plus deterministic request, handoff and report identities as in "Durable facts and
+   ordering" items 2, 4 and 7.
    Result: a verified artifact decodes into the slice 1 fact values and a changed byte under the
    same identity is refused. Depends on slice 1 and the passive Reviewer/Tester Role v1.
-3. State derivation and reconciliation. Boundary: a pure function that rebuilds the slice 1 state
-   only from loaded Task journal, Run bundle, pinned snapshot, invocation records and verified
-   artifacts, and rejects a checkpoint claim that is ahead of or disagrees with them. Result: each
-   crash point around request, Attempt, report, reference write and checkpoint maps to a
-   deterministic outcome (resume, replay or RECOVERING). It maps the slice 1
+3. State derivation and reconciliation (implemented offline). Boundary: a pure function that
+   rebuilds the slice 1 state only from loaded Task journal, Run bundle, pinned snapshot, invocation
+   records and verified artifacts, mapping contradictions to RECOVERING. It maps the slice 1
    `ContradictoryEvidenceError` to RECOVERING and enforces the Step-identity author guard: the
    author of a result or verdict is the pinned Agent of the stored Step, never the self-declared
    `author_role` of a fact. Depends on slices 1 and 2, P3 and R1.
-4. Cross-Role handoff writer. Boundary: the single compare-and-swap Run-bundle write that appends
-   the handoff ArtifactRecord and exactly one PENDING target Step, with exact replay after a lost
-   acknowledgement and refusal of conflicting handoffs; the same-Role quota SWITCH is unchanged.
+4. Cross-Role handoff writer (implemented offline). Boundary: the single compare-and-swap
+   Run-bundle write that appends the handoff ArtifactRecord and exactly one PENDING target Step,
+   with exact replay after a lost acknowledgement and refusal of conflicting handoffs; the
+   same-Role quota SWITCH is unchanged.
    Result: no duplicate Step and no partial write under injected failure. Depends on slices 2 and 3.
-5. Graph-facing role-boundary outcome. Boundary: the Product runner outcome that defers the
-   WAITING_FOR_APPROVAL transition until the internal sequence ends, the user-review boundary
-   entry with the PRODUCT closure preconditions, and the dispatch refusal from WAITING_FOR_APPROVAL
+5. ProductRunner role-boundary outcome (implemented offline). Boundary: the runner outcome that
+   defers the WAITING_FOR_APPROVAL transition until the internal sequence ends, the user-review
+   boundary entry with the PRODUCT closure preconditions, and the dispatch refusal from
+   WAITING_FOR_APPROVAL
    until the exact TaskReviewDecision is stored. The single-Step runner stays reusable. Result:
    a fake Developer then Reviewer/Tester run reaches user review in every boundary case of the
    round table. Depends on slices 3 and 4 and T1.
-6. LangGraph workflow and checkpoint projection. Boundary: the product graph that sequences the
-   slice 5 outcomes, treats the checkpoint as a projection and names its single writer. Result:
-   crash-point, cancellation, STOP drain, revocation and restart tests show no duplicate dispatch
-   and no unbounded loop. Depends on slices 3 to 5.
+6. Product graph and checkpoint projection (superseded by accepted A01). A Product LangGraph
+   workflow is not required. The ProductRunner visit loop derives each next action from persisted
+   Task, Run, invocation and artifact facts. No graph checkpoint implementation or graph-specific
+   acceptance is implied by this proposal.
 7. Live gating. Boundary: owner admission, process-use, authorization, quota and per-Role
-   activation gates for the Reviewer/Tester and Developer Attempts. Result: documented and
-   mechanically tested refusal until both Roles are separately activated; no calibration Task.
-   Depends on slice 6, S2 and the separate Role activations.
+   activation gates for the Reviewer/Tester and Developer Attempts. This proposal does not
+   authorize a live Task; any live use requires separate Role activation, S2 admission and explicit
+   user Task authorization. No calibration Task is part of acceptance.
 
 Slice 1 reading of the contract (conservative where the text is silent):
 
