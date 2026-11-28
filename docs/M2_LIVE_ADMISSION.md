@@ -1,14 +1,14 @@
 # M2-S1 live-admission evidence inventory
 
 Date: 2026-11-08. Status: evidence inventory only; M2-S1 and live admission remain
-open. This document does not authorize Codex startup, a provider Task, account
-mutation, paid use, or a model turn. Evidence from the 2026-11-04 live record is
-historical and belongs to the earlier adapter/configuration path; it is not current
-live acceptance of the hardened path.
+open. This document's original scope did not authorize Codex startup, a provider
+Task, account mutation, paid use, or a model turn. Evidence from the 2026-11-04 live
+record is historical and belongs to the earlier adapter/configuration path; it is not
+current live acceptance of the hardened path.
 
-Update 2026-11-28: the matrix below is a historical snapshot. Later offline and
-owner-authorized live observations do not close S1 or create standing authorization
-for another live check.
+Update 2026-11-28: the matrix below remains a historical snapshot. Later evidence
+does not close S1. The current action-specific M2-S2 authorization and limits are
+recorded under Current boundary.
 
 ## Evidence matrix
 
@@ -33,18 +33,40 @@ observed quota, or made a model turn. See [section 230](MASTER_PLAN.md#230-pinne
 
 The 2026-11-04 authorization covered at most ten subscription threads on Codex
 Home, with no credits, reset-credit use, login, or account switching. All ten were
-used. Later owner-authorized activity was limited to its recorded actions. It does
-not provide a standing allowance for future S2 checks. Any further check that can
-start Codex, read quota, run a model turn, or change account state needs fresh,
-action-specific authorization with the binary, profile, purpose, limits and stop
-conditions recorded before execution. A candidate binary is available, but use of
-that candidate and its App Server check remain outside this inventory's authority.
+used. Later owner-authorized activity was limited to its recorded actions. Before
+the 2026-11-28 owner instruction below, no standing allowance existed for another
+S2 check.
 
-The user-owned decisions for this live-admission lane are paid-use scope, if any,
-and authorization limits for future S2 checks. Exact CLI candidates, current source
-behavior, and evidence status are technical findings. Developer and Reviewer/Tester
-activation and live Task use are recorded elsewhere; this inventory neither broadens
-that authorization nor authorizes another Task.
+Owner authorization update (2026-11-28): the user confirmed that live work is part
+of the agreed M2 plan and directed execution of the live actions needed for M2.
+This authorizes M2-S2 checks under the scope and limits recorded here. It does not
+authorize paid-credit use or top-up.
+
+Current action scope (2026-11-28): the current Product-pinned Codex binary is
+`/home/sr/.codex/packages/standalone/releases/0.172.0-x86_64-unknown-linux-musl/bin/codex`
+(SHA-256 `ad83b94c093f0cdd8176a6bc8005a461bdf23a759863e157d40f562b8a9d664d`). The
+first authorized live action is one non-turn `codex-profile verify codex-home` using
+the current Harness-owned profile. It performs App Server `initialize`, `config/read`,
+`account/read`, and `account/rateLimits/read`; it may update the local credential
+eligibility and quota-observation records. No Task dispatch or model turn is included
+in this action. No login, manual account/profile change, or remote revocation is
+included. Existing catalog state showed `codex-home` enabled, ELIGIBLE, and
+`allow_credit_use=false`; `codex-work` remains excluded from model dispatch until a
+fresh observation proves subscription-included use without credits.
+
+Stop before further provider use if the pinned binary or profile binding changes,
+credential verification fails, billing is METERED or UNKNOWN, ordinary use is
+unavailable, credits are reported, or the operation requests an unexpected write.
+Do not force quota exhaustion. Any later live Task uses only an existing approved
+PRODUCT Role and the current pinned Task limits, one Task at a time, to satisfy a
+named M2-S2 criterion; no calibration or evaluation Task is authorized. The M2
+objective bounds the total actions to evidence required by the accepted plan. Paid
+use, top-up, manual login, and remote account/session mutation remain outside this
+authorization.
+
+Paid-use scope remains user-owned and is not authorized. Exact CLI candidates,
+current source behavior, and evidence status are technical findings. Developer and
+Reviewer/Tester activation and prior live Task use are recorded elsewhere.
 
 ## Source map
 
