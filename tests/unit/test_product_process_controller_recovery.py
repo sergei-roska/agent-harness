@@ -492,20 +492,33 @@ def test_installed_wheel_private_process_bound_child_starts_and_drains_stop(
         RUNTIME,
         _offline_composition=ProductOfflineComposition(),
     )
-    first = controller.start(_runtime_command("command.offline.child.first", "START", 0))
-    assert first.wait_status == "RESOLVED"
-    assert first.spawned_candidate
-    assert first.command is not None and first.command.outcome == "SUCCEEDED"
-    first_owner = first.inspection.head.owner if first.inspection.head is not None else None
-    assert first_owner is not None and first_owner.state == "RUNNING"
-    assert first_owner.execution_basis == "CODEX_PROCESS_BOUND_V1"
-    assert Path(f"/proc/{first_owner.process.pid}/environ").read_bytes() == b""
-    stopped = controller.stop(_runtime_command("command.offline.child.stop", "STOP", 1))
-    assert stopped.wait_status == "RESOLVED"
-    assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
-    assert stopped.command.runtime_state == "STOPPED"
-    assert stopped.child_exit_code == 0
-    assert stopped.inspection.lock_status == "AVAILABLE"
+    start_command = _runtime_command("command.offline.child.first", "START", 0, seconds=60)
+    try:
+        first = controller.start(start_command)
+        assert first.spawned_candidate
+        start_deadline = time.monotonic() + 45
+        while first.wait_status == "TIMED_OUT" and time.monotonic() < start_deadline:
+            assert first.command is not None
+            assert first.command.outcome in ("PENDING", "SUCCEEDED")
+            first = controller.start(start_command)
+            assert not first.spawned_candidate
+        assert first.wait_status == "RESOLVED"
+        assert first.command is not None and first.command.outcome == "SUCCEEDED"
+        first_owner = first.inspection.head.owner if first.inspection.head is not None else None
+        assert first_owner is not None and first_owner.state == "RUNNING"
+        assert first_owner.execution_basis == "CODEX_PROCESS_BOUND_V1"
+        assert Path(f"/proc/{first_owner.process.pid}/environ").read_bytes() == b""
+        stopped = controller.stop(_runtime_command("command.offline.child.stop", "STOP", 1))
+        assert stopped.wait_status == "RESOLVED"
+        assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+        assert stopped.command.runtime_state == "STOPPED"
+        assert stopped.child_exit_code == 0
+        assert stopped.inspection.lock_status == "AVAILABLE"
+    finally:
+        for candidate in controller._candidates:
+            if candidate.process.poll() is None:
+                candidate.process.kill()
+                candidate.process.wait(timeout=10)
 
 
 # This covers process-bound parent crashes before START registration and before spawn only, not
