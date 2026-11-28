@@ -1487,12 +1487,14 @@ def _exercise_installed_wheel_ack_loss_recovery(
     *,
     method: Literal["thread/start", "turn/start", "authorized-action", "unknown-unit"],
     include_runnable_task: bool = False,
+    crash_after_task_proof: bool = False,
 ) -> None:
     # "authorized-action" is a turn/start whose in-flight Attempt also holds one journaled ALLOW
     # decision with no settled outcome; the generation 1 owner dies while the fake AppServer holds.
     # "unknown-unit" is the turn/start case plus a live inventory row that no retained
     # process-use intent names, present while the first recovery START runs.
     assert not include_runnable_task or method == "authorized-action"
+    assert not crash_after_task_proof or include_runnable_task
     request_method = "thread/start" if method == "thread/start" else "turn/start"
     checkout = Path(__file__).resolve().parents[2]
     package_path = Path(agent_harness.__file__).resolve()
@@ -1724,7 +1726,55 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
     unit_call_log = tmp_path / "exact-unit-calls.jsonl"
     recovery_gate_entered = tmp_path / "recovery-scan-gate-entered"
     recovery_gate_release = tmp_path / "recovery-scan-gate-release"
+    proof_crash_marker = tmp_path / "task-proof-committed-before-owner-death"
+    proof_gate_entered = tmp_path / "proof-gate-entered"
+    proof_gate_release = tmp_path / "proof-gate-release"
     recovery_gate_bootstrap = ordered_identity_bootstrap
+    proof_crash_bootstrap = ordered_identity_bootstrap.replace(
+        'sys.argv = ["product_offline_owner_process", *sys.argv[2:]]',
+        "\n".join(
+            (
+                "from agent_harness.state.sqlite_invocations import SQLiteProviderInvocationStore",
+                "from pathlib import Path",
+                "import os",
+                f"proof_crash_marker = Path({str(proof_crash_marker)!r})",
+                "original_append = SQLiteProviderInvocationStore.append_process_use_event",
+                "def exit_after_proof(self, event):",
+                "    stored = original_append(self, event)",
+                "    if event.event_kind == 'PROVEN_EMPTY':",
+                "        proof_crash_marker.write_bytes(b'committed')",
+                "        os._exit(86)",
+                "    return stored",
+                "SQLiteProviderInvocationStore.append_process_use_event = exit_after_proof",
+                'sys.argv = ["product_offline_owner_process", *sys.argv[2:]]',
+            )
+        ),
+    )
+    proof_gate_bootstrap = ordered_identity_bootstrap.replace(
+        'sys.argv = ["product_offline_owner_process", *sys.argv[2:]]',
+        "\n".join(
+            (
+                "from agent_harness.state.sqlite_invocations import SQLiteProviderInvocationStore",
+                "from pathlib import Path",
+                "import time",
+                f"proof_gate_entered = Path({str(proof_gate_entered)!r})",
+                f"proof_gate_release = Path({str(proof_gate_release)!r})",
+                "original_append = SQLiteProviderInvocationStore.append_process_use_event",
+                "def gate_after_proof(self, event):",
+                "    stored = original_append(self, event)",
+                "    if event.event_kind == 'PROVEN_EMPTY':",
+                "        proof_gate_entered.write_bytes(b'entered')",
+                "        deadline = time.monotonic() + 30",
+                "        while not proof_gate_release.exists() and time.monotonic() < deadline:",
+                "            time.sleep(0.01)",
+                "        if not proof_gate_release.exists():",
+                "            raise TimeoutError('test proof append gate was not released')",
+                "    return stored",
+                "SQLiteProviderInvocationStore.append_process_use_event = gate_after_proof",
+                'sys.argv = ["product_offline_owner_process", *sys.argv[2:]]',
+            )
+        ),
+    )
     unit_call_bootstrap = f"""import json, sys
 from pathlib import Path
 from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
@@ -1751,6 +1801,8 @@ raise SystemExit(main())
         "order_identities": False,
         "log_unit_calls": False,
         "gate_recovery_scan": False,
+        "crash_after_task_proof": False,
+        "gate_after_proof_append": False,
     }
 
     def ordered_popen(args: Any, *pargs: Any, **kwargs: Any) -> subprocess.Popen[Any]:
@@ -1759,6 +1811,8 @@ raise SystemExit(main())
                 injection["order_identities"]
                 or injection["log_unit_calls"]
                 or injection["gate_recovery_scan"]
+                or injection["crash_after_task_proof"]
+                or injection["gate_after_proof_append"]
             )
             and isinstance(args, (list, tuple))
             and len(args) > 3
@@ -1773,6 +1827,10 @@ raise SystemExit(main())
                 if injection["log_unit_calls"]
                 else recovery_gate_bootstrap
                 if injection["gate_recovery_scan"]
+                else proof_crash_bootstrap
+                if injection["crash_after_task_proof"]
+                else proof_gate_bootstrap
+                if injection["gate_after_proof_append"]
                 else ordered_identity_bootstrap,
                 str(profiles_root),
                 *args[4:],
@@ -2089,7 +2147,72 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
             unknown_process.kill()
             unknown_process.wait(timeout=10)
             unknown_entry.unlink()
-        if include_runnable_task:
+        if crash_after_task_proof:
+            assert second_task_key is not None and second_scope is not None
+            injection["crash_after_task_proof"] = True
+            interrupted = controller.start(retry)
+            injection["crash_after_task_proof"] = False
+            assert proof_crash_marker.read_bytes() == b"committed"
+            assert interrupted.command is not None
+            assert interrupted.command.outcome == "PENDING"
+            assert interrupted.child_start_exit_code == 86
+            interrupted_head = interrupted.inspection.head
+            assert interrupted_head is not None and interrupted_head.owner is not None
+            assert interrupted_head.owner.state == "RECOVERY_REQUIRED"
+            partial_proofs = resources.invocations.list_process_uses(RUNTIME, 1, limit=16)
+            assert partial_proofs.next_cursor is None
+            assert len(partial_proofs.records) == len(before_process_use_records)
+            task_proof_records = [
+                record
+                for record in partial_proofs.records
+                if record.intent.process_use_id == old_task_use.intent.process_use_id
+            ]
+            assert len(task_proof_records) == 1
+            assert [event.event_kind for event in task_proof_records[0].events] == [
+                "OBSERVED",
+                "PROVEN_EMPTY",
+            ]
+            partial_second_task = resources.tasks.get_task(second_task_key)
+            assert partial_second_task is not None
+            assert partial_second_task.task.state == "RUNNING"
+            partial_second_run = resources.execution.get_run_bundle(second_scope)
+            assert partial_second_run is not None
+            assert partial_second_run.bundle.steps == ()
+            assert partial_second_run.bundle.attempts == ()
+
+            injection["gate_after_proof_append"] = True
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                recovery_future = executor.submit(controller.start, retry)
+                try:
+                    gate_deadline = time.monotonic() + 30
+                    while not proof_gate_entered.exists() and time.monotonic() < gate_deadline:
+                        time.sleep(0.01)
+                    assert proof_gate_entered.read_bytes() == b"entered"
+                    assert not recovery_future.done()
+                    gated_head = resources.control.get_head()
+                    assert gated_head.last_generation == 1
+                    assert gated_head.owner is not None
+                    assert gated_head.owner.state == "RECOVERY_REQUIRED"
+                    gated_second_task = resources.tasks.get_task(second_task_key)
+                    assert gated_second_task is not None
+                    assert gated_second_task.task.state == "RUNNING"
+                    gated_second_run = resources.execution.get_run_bundle(second_scope)
+                    assert gated_second_run is not None
+                    assert gated_second_run.bundle.steps == ()
+                    assert gated_second_run.bundle.attempts == ()
+                    gated_proofs = resources.invocations.list_process_uses(RUNTIME, 1, limit=16)
+                    assert gated_proofs.next_cursor is None
+                    assert len(gated_proofs.records) == len(before_process_use_records)
+                    for record in gated_proofs.records:
+                        assert [event.event_kind for event in record.events] == [
+                            "OBSERVED",
+                            "PROVEN_EMPTY",
+                        ]
+                finally:
+                    proof_gate_release.write_bytes(b"released")
+                recovered = recovery_future.result(timeout=60)
+            injection["gate_after_proof_append"] = False
+        elif include_runnable_task:
             assert second_task_key is not None and second_scope is not None
             injection["gate_recovery_scan"] = True
             with ThreadPoolExecutor(max_workers=1) as executor:
@@ -2326,6 +2449,10 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
                 "turn/start",
             ]
             assert requests_before_restart[0]["pid"] == retained_marker["pid"]
+            run_a_before_restart = resources.execution.get_run_bundle(scope)
+            assert run_a_before_restart is not None
+            proofs_before_restart = resources.invocations.list_process_uses(RUNTIME, 1, limit=16)
+            assert proofs_before_restart.next_cursor is None
 
             second_owner_process = controller._candidates[-1].process
             second_owner_process.kill()
@@ -2383,11 +2510,16 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
                 == authorized_entries
             )
             assert resources.execution.get_run_bundle(second_scope) == completed_second_run
+            assert resources.execution.get_run_bundle(scope) == run_a_before_restart
             assert (
                 resources.invocations.get_invocation_for_attempt(
                     second_scope, second_attempt.attempt_id
                 )
                 == second_invocation
+            )
+            assert (
+                resources.invocations.list_process_uses(RUNTIME, 1, limit=16).records
+                == proofs_before_restart.records
             )
             requests_after_restart = [
                 json.loads(line) for line in turn_start_log.read_bytes().splitlines()
@@ -2443,6 +2575,7 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
         injection["gate_recovery_scan"] = False
         if include_runnable_task:
             recovery_gate_release.write_bytes(b"released\n")
+            proof_gate_release.write_bytes(b"released")
         subprocess.Popen = original_popen  # type: ignore[misc]
         if unknown_process is not None and unknown_process.poll() is None:
             unknown_process.kill()
@@ -2509,6 +2642,17 @@ def test_installed_wheel_recovery_scans_unknown_task_before_dispatching_unrelate
 ) -> None:
     _exercise_installed_wheel_ack_loss_recovery(
         tmp_path, method="authorized-action", include_runnable_task=True
+    )
+
+
+def test_installed_wheel_partial_task_proof_crash_retries_exact_start_without_duplicate_facts(
+    tmp_path: Path,
+) -> None:
+    _exercise_installed_wheel_ack_loss_recovery(
+        tmp_path,
+        method="authorized-action",
+        include_runnable_task=True,
+        crash_after_task_proof=True,
     )
 
 
