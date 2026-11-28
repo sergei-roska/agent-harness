@@ -457,6 +457,7 @@ async def test_stop_during_admitted_reviewer_attempt_defers_report_until_fresh_a
 
     await dispatch.stop("generation.one", commit_stop)
     assert stop_committed and cancellation.is_set() and not settle_reviewer.is_set()
+    assert not active.done()
     settle_reviewer.set()
     outcome = await active
 
