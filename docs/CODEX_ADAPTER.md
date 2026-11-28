@@ -1,14 +1,14 @@
 # Codex app-server provider adapter (M2-01c)
 
 Status: implemented and tested against the scriptable fake app-server
-(`tests/codex_fake_app_server.py`), run in real systemd user scopes. Separately authorized live
-verification exercised an earlier adapter on an earlier CLI release; see the [live report](research/CODEX_LIVE_VERIFICATION.md)
-for its evidence and gaps. The later scoped adapter and stricter hardened-sandbox echo checks
-have not been reverified with model turns. Default tests perform no login, real model turn or
-real-account quota probe. The adapter is not wired into the Runtime owner, fixture Task path or
-any UI; product runner composition is the separate d3c slice. Since M2-03a part 2
-every execution runs inside the M2-03b profile lock and systemd scope
-([Codex scope launch](CODEX_SCOPE_LAUNCH.md)); the adapter has no unscoped mode. It is the first real `ProviderAdapter`
+(`tests/codex_fake_app_server.py`), run in real systemd user scopes. It is also used by the
+explicit Product Runtime Codex path. Owner-authorized live Product Tasks are recorded in
+[MASTER_PLAN sections 371-377](MASTER_PLAN.md#371-first-live-developer-task-on-the-product-path-2026-11-25),
+and a direct adapter turn is recorded in [section 389](MASTER_PLAN.md#389-authorized-codex-work-turn-on-a-disposable-repo-2026-11-27).
+Those runs establish live use, not complete isolation, billing enforcement, process containment,
+or M2 acceptance. Default tests perform no login, real model turn or real-account quota probe.
+Standalone adapter execution runs inside the M2-03b profile lock and systemd scope
+([Codex scope launch](CODEX_SCOPE_LAUNCH.md)); it has no unscoped mode. It is the first real `ProviderAdapter`
 (`agent_harness.providers.base`), built on the M2-01a profile home and method policy
 ([CODEX_PROFILE_HOME.md](CODEX_PROFILE_HOME.md)) and the M2-01b stdio client
 ([CODEX_APP_SERVER_CLIENT.md](CODEX_APP_SERVER_CLIENT.md)). Schema reference: the vendored generated protocol schema
@@ -43,9 +43,11 @@ propagates outer cancellation after the child finishes. If the child itself ends
 `CancelledError` while the source profile lock remains held, the pump marks the operation unresolved.
 Generic cancellation never becomes a no-launch proof. Calls without an owner port retain the
 existing standalone behavior.
-Product Runtime generation composition, quota mediation, normal Codex startup selection, P3
-installed-child recovery acceptance, S1/S2 and live admission remain open; this path has only
-fake-process-stream offline evidence.
+The process-bound Product Runtime path is selected only through its explicit pinned composition;
+ordinary startup remains fixed-fake. Product Runtime Task, recovery, and profile-switch outcomes
+remain bounded by the dated evidence in [MASTER_PLAN](MASTER_PLAN.md). Integrated automatic
+profile switching has not been observed, and the offline fake-process-stream evidence does not
+establish complete live isolation or M2 acceptance.
 
 ## execute() sequence
 
@@ -230,7 +232,9 @@ pre-turn timeout or cancellation result, and the lock is released.
 
 ## Capabilities
 
-`SUPPORTED` with `DOCUMENTATION` evidence ("verified offline against the fake only"):
+`SUPPORTED` with `DOCUMENTATION` evidence ("fake-server offline coverage; authorized live use is
+recorded in MASTER_PLAN sections 371-377 and 389, with recovery observations in 393 and 396;
+isolation, billing enforcement, and process containment remain unverified"):
 `execution.codex_app_server_turn`, `actions.approval_routing`, `execution.cancellation`.
 `UNSUPPORTED`: `session.resume`. `UNKNOWN`: `isolation.native_config`,
 `execution.process_containment`, `billing.metered_controls`, `actions.external_write_control`.
@@ -246,10 +250,11 @@ version token parsed from `initialize.userAgent` once initialize completed. See
 
 ## Limits and open items
 
-- Real-binary behavior is unverified: field shapes were taken from the vendored generated schema and the
-  fake; the real approval flow, `turn/completed` item lists, auth-required signalling (a
-  JSON-RPC auth error is currently a plain `PROVIDER_FAILURE`) and `usageLimitExceeded`
-  delivery need a live, user-authorized probe.
+- Current-path live Product use is recorded in MASTER_PLAN sections 371-377 and 389. The live
+  records do not cover every exchange or failure signal: live `initialize.userAgent`,
+  `skills/list`, auth-required signalling, `usageLimitExceeded`, process-tree cancellation, and
+  billing enforcement remain unverified. A JSON-RPC auth error is currently a plain
+  `PROVIDER_FAILURE`. The hardened isolation boundary remains UNKNOWN.
 - The kick-off turn text is fixed; a separate prompt field would need a request-contract change.
 - Two concurrent executes for one profile are now serialized by the profile lock: the second one
   raises `CodexProfileBusyError`. The scope boundary carries the residual risk recorded in

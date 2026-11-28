@@ -1,9 +1,10 @@
 # Codex ProductRunner composition
 
 Status: independently accepted local composition for the ProductRunner interfaces. The combined
-offline checks passed; see [MASTER_PLAN](MASTER_PLAN.md) section 103. This does not claim full
-provider or isolation acceptance. It uses the existing Codex adapter, scoped quota observer and
-profile scope launcher; composition itself starts no process and reads no ambient configuration.
+offline checks passed; see [MASTER_PLAN](MASTER_PLAN.md) section 103. The explicit Product Runtime
+Codex path and owner-authorized live Tasks are recorded in [MASTER_PLAN sections 371-377](MASTER_PLAN.md#371-first-live-developer-task-on-the-product-path-2026-11-25).
+This does not claim full provider or isolation acceptance. The library composition itself starts
+no process and reads no ambient configuration.
 
 ## Explicit setup
 
@@ -51,11 +52,12 @@ the usage-limit and authentication signals remain unverified.
 
 The historical [live verification record](research/CODEX_LIVE_VERIFICATION.md) verified selected
 protocol shapes of an earlier CLI release, one approval round trip and process-group teardown on
-the earlier adapter, plus one pathname attempt to connect to the user bus. Current scoped and
-hardened adapter model-turn behavior has not been re-verified live. The record leaves
-usage-limit/auth signals, real echo of hardened sandbox exclude flags, approved unsandboxed
-commands and residual bus escape risk open. An observed CLI version grants no live authority and
-no real provider run is part of the offline composition tests.
+the earlier adapter, plus one pathname attempt to connect to the user bus. Later owner-authorized
+Product Tasks and a direct adapter turn are recorded in [MASTER_PLAN sections 371-377 and 389](MASTER_PLAN.md#371-first-live-developer-task-on-the-product-path-2026-11-25).
+They establish selected current-path use, not complete isolation or billing enforcement. The
+remaining live gaps include `initialize.userAgent`, `skills/list`, usage-limit/auth signals,
+process-tree cancellation, automatic profile switching, and residual bus escape risk. An
+observed CLI version grants no live authority, and the offline composition tests remain fake-only.
 
 The end-to-end ProductRunner scenario with the real Codex adapter, actual disposable systemd
 user scope and fake app-server must be run only where a user manager is available. Any such

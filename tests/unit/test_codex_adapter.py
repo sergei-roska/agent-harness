@@ -990,7 +990,7 @@ def test_scope_settings_are_required_and_the_adapter_never_runs_unscoped(tmp_pat
         )
 
 
-def test_capabilities_declare_only_offline_documented_support(rig: Rig) -> None:
+def test_capability_statuses_preserve_current_evidence_limits(rig: Rig) -> None:
     capabilities = rig.adapter().capabilities
     assert capabilities.provider == IDENTITY
     by_id = {item.capability_id: item for item in capabilities.capabilities}

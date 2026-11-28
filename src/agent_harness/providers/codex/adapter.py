@@ -494,8 +494,11 @@ class CodexAppServerAdapter:
         evidence = CapabilityEvidence(
             source="DOCUMENTATION",
             reference=(
-                "docs/CODEX_ADAPTER.md: implemented and verified offline against the fake "
-                "app-server only; never run against the real binary"
+                "docs/CODEX_ADAPTER.md: offline verification uses the fake app-server; "
+                "owner-authorized live Product Tasks and a direct turn are recorded in "
+                "docs/MASTER_PLAN.md sections 371-377 and 389; recovery observations are in "
+                "sections 393 and 396. These do not establish isolation, billing enforcement, "
+                "or process containment"
             ),
             observed_at=observed,
         )
