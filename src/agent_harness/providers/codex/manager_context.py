@@ -42,9 +42,12 @@ from agent_harness.providers.codex.recovery_capsule import (
     PhysicalIdentity,
     RecoveryCapsule,
     RecoveryCapsuleV2,
+    attest_manager_root_identity,
+    boot_ids_differ,
     canonical_capsule_bytes,
     capsule_sha256,
     decode_capsule,
+    physical_identity_matches,
     verify_capsule_physical_identities,
 )
 from agent_harness.state.invocations import ProviderProcessUseIntent
@@ -211,6 +214,8 @@ class PinnedManagerAnchor:
     _stop_callback: Callable[[str], Awaitable[None]] | None = None
     _stop_unit_name: str | None = None
     _release_callback: Callable[[], None] | None = None
+    _manager_root_stored_boot_id: str | None = None
+    _manager_root_current_boot_id: str | None = None
     after: ManagerAnchorSnapshot | None = None
     _closed: bool = False
     _close_ready: bool = False
@@ -1077,6 +1082,9 @@ def _open_manager_root(
     manager_root: str,
     expected_identity: PhysicalIdentity,
     stack: ExitStack,
+    *,
+    stored_boot_id: str | None,
+    current_boot_id: str | None,
 ) -> tuple[list[_OpenedDirectory], int, PhysicalIdentity]:
     root_path = capsule.cgroup_root.path
     expected_cgroup_path = expected_identity.path
@@ -1110,20 +1118,28 @@ def _open_manager_root(
         directories.append(directory)
         parent_fd = fd
     manager_identity = _identity(expected_cgroup_path, os.fstat(parent_fd))
-    if manager_identity != expected_identity:
+    accepted = attest_manager_root_identity(
+        manager_identity,
+        expected_identity,
+        stored_boot_id=stored_boot_id,
+        current_boot_id=current_boot_id,
+    )
+    if accepted is None:
         raise _unavailable("manager ControlGroup root physical identity changed")
-    return directories, parent_fd, manager_identity
+    return directories, parent_fd, accepted
 
 
 def _open_verified_directory(
     expected: PhysicalIdentity,
     stack: ExitStack,
+    *,
+    device: bool = True,
 ) -> tuple[list[_OpenedDirectory], int]:
     if expected.kind != "directory" or expected.sha256 is not None:
         raise _unavailable("pinned path is not a directory identity")
     directories, directory_fd = _open_directory_chain(expected.path, stack)
     actual = _identity(expected.path, os.fstat(directory_fd))
-    if actual != expected:
+    if not physical_identity_matches(actual, expected, device=device):
         raise _unavailable("pinned directory physical identity changed")
     _verify_directory_chain(directories)
     return directories, directory_fd
@@ -1151,11 +1167,17 @@ async def _query_manager_pair(
 
     def checked_runtime_directory(label: str) -> None:
         _verify_directory_chain(runtime_directories)
-        if _identity(capsule.runtime_dir.path, os.fstat(runtime_fd)) != capsule.runtime_dir:
+        if not physical_identity_matches(
+            _identity(capsule.runtime_dir.path, os.fstat(runtime_fd)),
+            runtime_directories[-1].identity,
+        ):
             raise _unavailable(f"capsule runtime directory path changed during {label}")
 
     _verify_directory_chain(runtime_directories)
-    if _identity(capsule.runtime_dir.path, os.fstat(runtime_fd)) != capsule.runtime_dir:
+    if not physical_identity_matches(
+        _identity(capsule.runtime_dir.path, os.fstat(runtime_fd)),
+        runtime_directories[-1].identity,
+    ):
         raise _unavailable("capsule runtime directory descriptor identity changed")
     try:
         user_payload = await runner(
@@ -1417,6 +1439,8 @@ async def pinned_manager_anchor(
     parent: ProviderProcessUseIntent,
     capsule: RecoveryCapsule,
     *,
+    stored_boot_id: str | None = None,
+    current_boot_id: str | None = None,
     _query_runner: _QueryRunner | None = None,
     _proc_reader: _ProcReader | None = None,
     _namespace_opener: _NamespaceOpener | None = None,
@@ -1445,8 +1469,12 @@ async def pinned_manager_anchor(
     with ExitStack() as stack:
         namespace_fds = _open_harness_namespaces(stack, namespace_opener, namespace_probe)
         systemctl_fd = _open_pinned_systemctl(capsule, stack)
-        runtime_directories, runtime_fd = _open_verified_directory(capsule.runtime_dir, stack)
-        verify_capsule_physical_identities(capsule)
+        runtime_directories, runtime_fd = _open_verified_directory(
+            capsule.runtime_dir, stack, device=not boot_ids_differ(stored_boot_id, current_boot_id)
+        )
+        verify_capsule_physical_identities(
+            capsule, stored_boot_id=stored_boot_id, current_boot_id=current_boot_id
+        )
         queries_before = await _query_manager_pair(
             capsule,
             systemctl_fd,
@@ -1461,7 +1489,12 @@ async def pinned_manager_anchor(
 
         try:
             directories, manager_fd, manager_identity = _open_manager_root(
-                capsule, expected_root, checked_intent.manager_control_group_root_identity, stack
+                capsule,
+                expected_root,
+                checked_intent.manager_control_group_root_identity,
+                stack,
+                stored_boot_id=stored_boot_id,
+                current_boot_id=current_boot_id,
             )
         except ManagerContextUnavailableError as error:
             raise _as_attestation_error(error, "MANAGER_ROOT_IDENTITY_CHANGED")
@@ -1471,7 +1504,7 @@ async def pinned_manager_anchor(
 
         before = await _capture_stable_snapshot(
             capsule=capsule,
-            manager_root_identity=checked_intent.manager_control_group_root_identity,
+            manager_root_identity=manager_identity,
             systemctl_fd=systemctl_fd,
             service_unit=service_unit,
             expected_manager_root=expected_root,
@@ -1493,7 +1526,7 @@ async def pinned_manager_anchor(
         async def revalidate() -> ManagerAnchorSnapshot:
             return await _capture_stable_snapshot(
                 capsule=capsule,
-                manager_root_identity=checked_intent.manager_control_group_root_identity,
+                manager_root_identity=manager_identity,
                 systemctl_fd=systemctl_fd,
                 service_unit=service_unit,
                 expected_manager_root=expected_root,
@@ -1527,6 +1560,8 @@ async def pinned_manager_anchor(
             _revalidator=revalidate,
             _held_fds=held_fds,
             _release_callback=stack.close,
+            _manager_root_stored_boot_id=stored_boot_id,
+            _manager_root_current_boot_id=current_boot_id,
             _stop_capability=_ExactUnitStopCapability(
                 unit_name=checked_intent.unit_name,
                 systemctl_fd=systemctl_fd,

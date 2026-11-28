@@ -98,7 +98,11 @@ async def request_stop_exact_unit(
     if anchor.capsule_digest != capsule_sha256(capsule):
         raise ExactUnitObservationError("manager anchor is bound to another recovery capsule")
     anchor._validate_stop_unit(checked.unit_name)
-    verify_capsule_physical_identities(capsule)
+    verify_capsule_physical_identities(
+        capsule,
+        stored_boot_id=anchor._manager_root_stored_boot_id,
+        current_boot_id=anchor._manager_root_current_boot_id,
+    )
     if observed is not None:
         observed = validate_observed_process_use_v2(observed, parent, checked, capsule)
 

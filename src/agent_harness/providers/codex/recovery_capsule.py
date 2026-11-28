@@ -7,6 +7,7 @@ import json
 import math
 import os
 import stat
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -562,11 +563,84 @@ def capture_executable_identity(path: Path, runtime_uid: int) -> PhysicalIdentit
     return physical
 
 
-def _verify_identity(expected: PhysicalIdentity, *, digest: bool = False) -> None:
+def physical_identity_matches(
+    actual: PhysicalIdentity, expected: PhysicalIdentity, *, device: bool = True
+) -> bool:
+    """Return whether a recaptured identity still matches a capsule identity.
+
+    The runtime directory is the per-boot user tmpfs. Its device id changes when that tmpfs is
+    mounted again after a reboot, while the inode, owner, and mode stay. Callers rechecking that
+    directory pass device=False. A device change on any other path, including the profiles root,
+    still mismatches: that is the fence for a state root copied onto another device.
+    """
+    if not device:
+        actual = actual.model_copy(update={"device": expected.device})
+    return actual == expected
+
+
+def attest_manager_root_identity(
+    actual: PhysicalIdentity,
+    expected: PhysicalIdentity,
+    *,
+    stored_boot_id: str | None,
+    current_boot_id: str | None,
+) -> PhysicalIdentity | None:
+    """Return the manager ControlGroup identity to pin, or None when it is a refusal.
+
+    A full match is unchanged. If the stored boot id is unchanged, the ControlGroup inode must
+    still match: a replacement during the same boot is a refusal. If the boot id changed, a new
+    inode is attested only when the cgroup device is unchanged and the directory is the same
+    configured path, with the same owner and mode. A changed cgroup device is a refusal. Callers
+    refuse an unreadable directory before this comparison. A copied state root stays a refusal
+    through the profiles-root device check; this function does not weaken that fence. A boot-id
+    change by itself is not a re-attestation.
+    """
+    if type(actual) is not PhysicalIdentity or type(expected) is not PhysicalIdentity:
+        return None
+    if actual == expected:
+        return actual
+    if (
+        actual.path != expected.path
+        or actual.kind != expected.kind
+        or actual.device != expected.device
+        or actual.owner_uid != expected.owner_uid
+        or actual.mode != expected.mode
+        or actual.sha256 != expected.sha256
+    ):
+        return None
+    stored = _canonical_boot_id(stored_boot_id)
+    current = _canonical_boot_id(current_boot_id)
+    if stored is None or current is None or stored == current:
+        return None
+    return actual
+
+
+def _canonical_boot_id(value: object) -> str | None:
+    if type(value) is not str:
+        return None
+    try:
+        parsed = uuid.UUID(value)
+    except (ValueError, AttributeError):
+        return None
+    canonical = str(parsed)
+    if canonical != value:
+        return None
+    return canonical
+
+
+def boot_ids_differ(stored_boot_id: str | None, current_boot_id: str | None) -> bool:
+    stored = _canonical_boot_id(stored_boot_id)
+    current = _canonical_boot_id(current_boot_id)
+    return stored is not None and current is not None and stored != current
+
+
+def _verify_identity(
+    expected: PhysicalIdentity, *, digest: bool = False, device: bool = True
+) -> None:
     actual = _capture_identity(
         Path(expected.path), directory=expected.kind == "directory", digest=digest
     )
-    if actual != expected:
+    if not physical_identity_matches(actual, expected, device=device):
         raise ValueError("physical path identity changed")
 
 
@@ -726,10 +800,19 @@ def capture_recovery_capsule_v2(
     return capsule
 
 
-def verify_capsule_physical_identities(capsule: Capsule) -> None:
-    """Recheck all capsule resources without following symlinks or creating paths."""
+def verify_capsule_physical_identities(
+    capsule: Capsule, *, stored_boot_id: str | None = None, current_boot_id: str | None = None
+) -> None:
+    """Recheck all capsule resources without following symlinks or creating paths.
+
+    A confirmed boot change permits the runtime directory device id to change. Its inode, owner,
+    and mode still have to match. Every other path, including the profiles root, still fails when
+    its device id changes.
+    """
     _verify_identity(capsule.profiles_root)
-    _verify_identity(capsule.runtime_dir)
+    _verify_identity(
+        capsule.runtime_dir, device=not boot_ids_differ(stored_boot_id, current_boot_id)
+    )
     _verify_identity(capsule.cgroup_root)
     for executable in capsule.executables:
         _verify_identity(executable.identity.physical, digest=True)

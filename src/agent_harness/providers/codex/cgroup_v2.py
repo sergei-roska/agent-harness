@@ -28,6 +28,7 @@ from agent_harness.providers.codex.recovery_capsule import (
     PhysicalIdentity,
     RecoveryCapsule,
     RecoveryCapsuleV2,
+    attest_manager_root_identity,
 )
 from agent_harness.state.invocations import ProviderProcessUseIntent
 
@@ -447,6 +448,24 @@ def _open_relative_directory_chain(
     return opened, parent_fd, None
 
 
+def _accept_manager_root_identity(
+    actual: PhysicalIdentity,
+    expected: PhysicalIdentity,
+    *,
+    stored_boot_id: str | None,
+    current_boot_id: str | None,
+) -> PhysicalIdentity:
+    accepted = attest_manager_root_identity(
+        actual,
+        expected,
+        stored_boot_id=stored_boot_id,
+        current_boot_id=current_boot_id,
+    )
+    if accepted is None:
+        raise _unresolved("manager ControlGroup root identity changed")
+    return accepted
+
+
 def _identity_for_expected_path(
     path: str,
     fd: int,
@@ -618,6 +637,8 @@ def _observe_cgroup_v2_subtree(
     parent: ProviderProcessUseIntent,
     capsule: RecoveryCapsule,
     *,
+    stored_boot_id: str | None = None,
+    current_boot_id: str | None = None,
     _mountinfo_source: Callable[[], bytes | str] | None = None,
 ) -> tuple[CgroupV2SubtreeObservation, _MountInfoEntry, PhysicalIdentity]:
     """Read local cgroup v2 facts under the exact retained ControlGroup path.
@@ -651,9 +672,12 @@ def _observe_cgroup_v2_subtree(
         )
         if missing_manager is not None or manager_fd is None:
             raise _unresolved("manager ControlGroup root is unresolved")
-        manager_identity = _physical_identity(expected_manager_identity.path, os.fstat(manager_fd))
-        if manager_identity != expected_manager_identity:
-            raise _unresolved("manager ControlGroup root identity changed")
+        manager_identity = _accept_manager_root_identity(
+            _physical_identity(expected_manager_identity.path, os.fstat(manager_fd)),
+            expected_manager_identity,
+            stored_boot_id=stored_boot_id,
+            current_boot_id=current_boot_id,
+        )
 
         result: CgroupV2SubtreeObservation
         opened_events: _OpenedFile | None = None
@@ -701,9 +725,7 @@ def _observe_cgroup_v2_subtree(
         if missing_path is not None:
             _verify_still_missing(missing_path)
         _identity_for_expected_path(root_path, root_fd, capsule.cgroup_root)
-        _identity_for_expected_path(
-            expected_manager_identity.path, manager_fd, expected_manager_identity
-        )
+        _identity_for_expected_path(manager_identity.path, manager_fd, manager_identity)
         if opened_events is not None:
             _verify_opened_file(opened_events)
         return result, first_mount, root_identity
@@ -714,6 +736,8 @@ def observe_cgroup_v2_subtree(
     parent: ProviderProcessUseIntent,
     capsule: RecoveryCapsule,
     *,
+    stored_boot_id: str | None = None,
+    current_boot_id: str | None = None,
     _mountinfo_source: Callable[[], bytes | str] | None = None,
 ) -> CgroupV2SubtreeObservation:
     """Read only the typed result of one exact cgroup v2 subtree observation."""
@@ -721,6 +745,8 @@ def observe_cgroup_v2_subtree(
         intent,
         parent,
         capsule,
+        stored_boot_id=stored_boot_id,
+        current_boot_id=current_boot_id,
         _mountinfo_source=_mountinfo_source,
     )
     return observation
@@ -731,6 +757,8 @@ def observe_cgroup_v2_subtree_snapshot(
     parent: ProviderProcessUseIntent,
     capsule: RecoveryCapsule,
     *,
+    stored_boot_id: str | None = None,
+    current_boot_id: str | None = None,
     _mountinfo_source: Callable[[], bytes | str] | None = None,
     _clock: Callable[[], datetime] | None = None,
 ) -> CgroupV2SubtreeSnapshot:
@@ -745,6 +773,8 @@ def observe_cgroup_v2_subtree_snapshot(
         intent,
         parent,
         capsule,
+        stored_boot_id=stored_boot_id,
+        current_boot_id=current_boot_id,
         _mountinfo_source=_mountinfo_source,
     )
     completed_at = clock()
@@ -762,6 +792,8 @@ def observe_cgroup_v2_profile_scope_inventory(
     parent: ProviderProcessUseIntent,
     capsule: RecoveryCapsuleV2,
     *,
+    stored_boot_id: str | None = None,
+    current_boot_id: str | None = None,
     _mountinfo_source: Callable[[], bytes | str] | None = None,
     _directory_lister: Callable[[int], list[str]] | None = None,
     _clock: Callable[[], datetime] | None = None,
@@ -798,7 +830,12 @@ def observe_cgroup_v2_profile_scope_inventory(
         )
         if manager_fd is None or missing is not None:
             raise _unresolved("manager ControlGroup root is unresolved")
-        _identity_for_expected_path(manager_identity.path, manager_fd, manager_identity)
+        manager_identity = _accept_manager_root_identity(
+            _physical_identity(manager_identity.path, os.fstat(manager_fd)),
+            manager_identity,
+            stored_boot_id=stored_boot_id,
+            current_boot_id=current_boot_id,
+        )
         slice_directories, slice_fd, missing_slice = _open_relative_directory_chain(
             manager_fd,
             manager_identity.path,

@@ -250,6 +250,8 @@ def recover_abandoned_product_generation(
         )
     if owner.resource_digest != expected_resource_digest:
         return ProductRecoveryAssessment("GLOBAL_UNSAFE", detail="owner resource digest changed")
+    current_boot_id: str | None = None
+    stored_boot_id: str | None = None
     try:
         resources.validate_retained_provider_recovery_capsule(
             owner.identity.generation, owner.provider_recovery_capsule_digest
@@ -260,6 +262,11 @@ def recover_abandoned_product_generation(
         )
     process_bound_capsule: RecoveryCapsuleV2 | None = None
     if owner.execution_basis in _PROCESS_BOUND_EXECUTION_BASES:
+        try:
+            current_boot_id = read_current_boot_id()
+        except LocalProcessObservationError:
+            current_boot_id = None
+        stored_boot_id = owner.process.boot_id
         from agent_harness.runtime.product_live_composition import ProductLiveCodexComposition
         from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
         from agent_harness.runtime.product_systemd_fake_composition import (
@@ -287,7 +294,11 @@ def recover_abandoned_product_generation(
                 "GLOBAL_UNSAFE", detail="process-bound capsule or journal is unavailable"
             )
         try:
-            cast(Any, offline_composition).validate_capsule(process_bound_capsule)
+            cast(Any, offline_composition).validate_capsule(
+                process_bound_capsule,
+                stored_boot_id=stored_boot_id,
+                current_boot_id=current_boot_id,
+            )
         except Exception:
             return ProductRecoveryAssessment(
                 "GLOBAL_UNSAFE", detail="retained fake AppServer identity changed"
@@ -361,6 +372,8 @@ def recover_abandoned_product_generation(
                     recovery_fence=authority.recovery_fence(),
                     stop_guard=authority,
                     _offline_composition=recovery_composition,
+                    stored_boot_id=stored_boot_id,
+                    current_boot_id=current_boot_id,
                 )
                 if type(result) is not ProcessUseRecoveryResult:
                     raise ValueError("profile recovery returned an invalid result")
@@ -438,6 +451,8 @@ def recover_abandoned_product_generation(
                         context.runtime_id,
                         context.owner_generation,
                         profile_id,
+                        stored_boot_id=stored_boot_id,
+                        current_boot_id=current_boot_id,
                     )
                     if not validated.terminal:
                         raise ValueError("profile process-use record is not terminal")
@@ -600,6 +615,8 @@ async def _older_generation_boundary_proof(
             context.runtime_id,
             located.generation,
             request.profile_id,
+            stored_boot_id=boot[0],
+            current_boot_id=boot[1],
         )
         detail = f"BOOT_CHANGED:{boot[0]}:{boot[1]}"
     else:

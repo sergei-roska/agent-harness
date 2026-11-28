@@ -15,6 +15,11 @@ confirmation and distinct REMOVED/INCOMPLETE feedback; incomplete local cleanup 
 Remote account/session revocation and paid credit use remain unsupported. See [sections 386-387](docs/MASTER_PLAN.md#386-local-codex-profile-retirement-2026-11-27)
 for cleanup limits and checks. No new live run is claimed by this update.
 
+Abandoned process-bound recovery can re-attest a changed user-manager ControlGroup inode after a
+confirmed host reboot and accept a remounted user runtime directory. Same-boot or unknown-boot
+runtime directory device changes remain refusals. Offline recovery and journal checks cover this
+change; they do not establish complete live isolation or M2 acceptance.
+
 The protected `GET /api/v1/product/projects` route now lists only the existing Product Runtime's
 bound Project IDs, names and current revisions. It does not provision resources or start Runtime;
 the UI can now read Product Projects, paged Tasks and exact Task details. Use `/ui/?mode=product`

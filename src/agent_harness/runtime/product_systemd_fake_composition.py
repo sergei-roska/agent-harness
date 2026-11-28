@@ -37,14 +37,22 @@ class ProductSystemdFakeComposition:
             raise ValueError("systemd test composition requires pinned Codex settings")
         self.validate_binary(observation.settings.codex_binary)
 
-    def validate_capsule(self, capsule: RecoveryCapsuleV2) -> None:
+    def validate_capsule(
+        self,
+        capsule: RecoveryCapsuleV2,
+        *,
+        stored_boot_id: str | None = None,
+        current_boot_id: str | None = None,
+    ) -> None:
         if type(capsule) is not RecoveryCapsuleV2:
             raise ValueError("systemd test composition requires a retained V2 capsule")
         codex = next((entry for entry in capsule.executables if entry.name == "codex"), None)
         if codex is None:
             raise ValueError("systemd test capsule has no fake AppServer")
         self.validate_binary(Path(codex.identity.physical.path))
-        verify_capsule_physical_identities(capsule)
+        verify_capsule_physical_identities(
+            capsule, stored_boot_id=stored_boot_id, current_boot_id=current_boot_id
+        )
 
     @staticmethod
     def validate_binary(binary: Path) -> None:

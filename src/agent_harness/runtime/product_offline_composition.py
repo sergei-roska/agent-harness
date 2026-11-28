@@ -223,7 +223,13 @@ class ProductOfflineComposition:
         self.validate_binary(observation.settings.codex_binary)
         self._bind_pins(observation.digest, observation.settings.codex_binary)
 
-    def validate_capsule(self, capsule: RecoveryCapsuleV2) -> None:
+    def validate_capsule(
+        self,
+        capsule: RecoveryCapsuleV2,
+        *,
+        stored_boot_id: str | None = None,
+        current_boot_id: str | None = None,
+    ) -> None:
         if type(capsule) is not RecoveryCapsuleV2:
             raise ValueError("offline composition requires an exact retained V2 capsule")
         codex = next((item for item in capsule.executables if item.name == "codex"), None)
@@ -233,7 +239,9 @@ class ProductOfflineComposition:
         if self._fake_binary_path is not None and str(binary) != self._fake_binary_path:
             raise ValueError("retained capsule fake executable path changed")
         self.validate_binary(binary)
-        verify_capsule_physical_identities(capsule)
+        verify_capsule_physical_identities(
+            capsule, stored_boot_id=stored_boot_id, current_boot_id=current_boot_id
+        )
 
     def prepare_profile_inventory(self, capsule: RecoveryCapsuleV2, profile_id: str) -> None:
         """Create the empty fixture inventory only at the known pre-spawn launch boundary."""

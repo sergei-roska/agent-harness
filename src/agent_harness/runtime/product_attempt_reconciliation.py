@@ -200,6 +200,8 @@ class _ProcessBoundProof:
             self._context.runtime_id,
             located.generation,
             request.profile_id,
+            stored_boot_id=boot[0],
+            current_boot_id=boot[1],
         )
         proof = ProcessBoundaryProofV2(
             request=request,

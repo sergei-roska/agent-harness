@@ -859,8 +859,11 @@ It requires a pre-existing profiles root and profile roots/homes with the runtim
 UID and mode 0700. Executables, lock files, runtime/cgroup directories, and profile paths are
 opened without following symlinks and are never created or repaired. Executables must be root-owned
 or runtime-owned, executable, and not group/world writable. Verification compares device, inode,
-owner, mode, and executable content digest against the captured capsule. This contract/capture
-module is an implementation slice. The separate format-4 storage slice records opaque capsule
+owner, mode, and executable content digest against the captured capsule, except that a confirmed
+boot change permits a different runtime directory device id. That directory is the per-boot user tmpfs: a reboot assigns a new device id
+while the inode, owner, and mode stay, and a boot-id change only proves the prior process ABSENT.
+A device change on the profiles root or any other durable capsule path remains a mismatch. This
+contract/capture module is an implementation slice. The separate format-4 storage slice records opaque capsule
 bytes; ClaimStart digest binding, the process-use journal API, process-boundary wiring, and Runtime
 recovery remain open and unaccepted.
 
@@ -1692,8 +1695,15 @@ capture; no partial result is returned.
    so its strings denote the same cgroups as the Harness's paths. The path-prefix case is
    included: any manager string that differs from `S` by a prefix, suffix or encoding is a refusal.
 4. Manager root physical identity. The existing no-follow descriptor-relative open of the manager
-   ControlGroup root under the capsule-pinned cgroup root, with equality to the intent's
-   `manager_control_group_root_identity`, is unchanged.
+   ControlGroup root under the capsule-pinned cgroup root compares the opened directory with the
+   intent's `manager_control_group_root_identity`. The stored boot id is the owner process boot id
+   already retained for that generation. If that boot id is unchanged, the ControlGroup inode must
+   still match; a replacement during the same boot is a refusal. If the boot id changed, the open
+   re-attests the manager root only when the cgroup device is unchanged, the directory is the
+   same configured path, and the owner and mode still match, and recovery may continue with that
+   attested identity. A changed cgroup
+   device, an unreadable directory, or a copied state root stays a refusal. A boot-id change by
+   itself only proves the prior process ABSENT; it is not a re-attestation.
 5. MainPID pin and cgroup line. `pidfd_open(MainPID)` (close-on-exec), liveness check, then a strict
    read of `/proc/<MainPID>/stat` (state and start time) and `/proc/<MainPID>/cgroup`. The cgroup
    file must be ASCII, end in one LF, and contain exactly one line of the form `0::<path>`; the
@@ -1791,8 +1801,11 @@ wrong magic or wrong inode), `MANAGER_QUERY_FAILED` (step 2: a manager query fai
 returns a malformed, empty, duplicate or noncanonical property, or the `init.scope` unit or the
 user service is missing or in an unexpected state), `MANAGER_ROOT_MISMATCH` (step 3, any of `S`,
 `M`, `I` or the expected root differ), `MANAGER_ROOT_IDENTITY_CHANGED` (step 4 and its rechecks:
-the manager root directory cannot be opened safely, is replaced, or differs from the retained
-physical identity), `PROC_CGROUP_MALFORMED` (step 5 parse failures, `..`, relative or deleted
+the manager root directory cannot be opened safely, the cgroup device changed, or the
+ControlGroup inode differs while the stored boot id is unchanged. A changed boot id re-attests
+that root only when the cgroup device is unchanged, the directory is the same configured
+path, and the owner and mode still match, and then recovery may continue. An unreadable directory or a copied state root stays a
+refusal.), `PROC_CGROUP_MALFORMED` (step 5 parse failures, `..`, relative or deleted
 path), `PROC_CGROUP_MISMATCH` (valid line that differs from `S` plus `/init.scope`),
 `MANAGER_PROCESS_UNSTABLE` (pidfd exit, PID reuse, zombie, unreadable or changed stat or start
 time, step 5 or 7), `MOUNTINFO_MALFORMED` (unreadable, oversized or unparsable mountinfo),

@@ -101,7 +101,7 @@ def test_abandoned_recovery_proves_an_older_generation_attempt(
     monkeypatch.setattr(recovery, "RecoveryCapsuleV2", FakeCapsule)
     monkeypatch.setattr(recovery, "load_recovery_capsule", lambda *_a, **_k: FakeCapsule())
     monkeypatch.setattr(recovery, "read_current_boot_id", lambda: current)
-    monkeypatch.setattr(recovery, "validate_process_use_record", lambda *_args: None)
+    monkeypatch.setattr(recovery, "validate_process_use_record", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(recovery, "recover_profile_process_use_session", fake_session)
     monkeypatch.setattr(generations, "capsule_sha256", lambda _capsule: "a" * 64)
     monkeypatch.setattr(generations, "TaskAttemptProcessUseIntentV2", FakeIntent)

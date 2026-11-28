@@ -583,7 +583,10 @@ def _older_generation_proof(
     monkeypatch.setattr(reconciliation, "recover_profile_process_use_session", fake_recovery)
     monkeypatch.setattr(reconciliation, "read_current_boot_id", boot, raising=False)
     monkeypatch.setattr(
-        reconciliation, "validate_process_use_record", lambda *_args: None, raising=False
+        reconciliation,
+        "validate_process_use_record",
+        lambda *_args, **_kwargs: None,
+        raising=False,
     )
     boundary_class: Any = reconciliation._ProcessBoundProof
     boundary = boundary_class(resources, object(), owner, FakeCapsule(), "project.one")

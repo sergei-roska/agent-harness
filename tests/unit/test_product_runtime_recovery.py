@@ -52,6 +52,8 @@ from agent_harness.providers.codex.recovery_capsule import (
     capture_recovery_capsule_v2,
 )
 from agent_harness.runtime import product_recovery
+from agent_harness.runtime.local import LocalProcessObservationError
+from agent_harness.runtime.product_live_composition import ProductLiveCodexComposition
 from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
 from agent_harness.runtime.product_recovery import (
     ProductRecoveryAssessment,
@@ -333,7 +335,9 @@ def _patch_process_bound_capsule(
     monkeypatch.setattr(product_recovery, "load_recovery_capsule", load_capsule)
     # These tests exercise recovery ordering and typed proof binding, not the retained fake
     # AppServer executable identity, which the synthetic V2 capsule cannot satisfy.
-    monkeypatch.setattr(ProductOfflineComposition, "validate_capsule", lambda _self, _capsule: None)
+    monkeypatch.setattr(
+        ProductOfflineComposition, "validate_capsule", lambda _self, _capsule, **_kwargs: None
+    )
 
 
 class _ProcessUseJournal:
@@ -828,6 +832,7 @@ def test_process_bound_recovery_orders_coordinator_before_scan_and_completion(
         recovery_fence: Any,
         stop_guard: Any,
         _offline_composition: Any = None,
+        **_kwargs: Any,
     ) -> ProcessUseRecoveryResult:
         assert type(_offline_composition) is ProductOfflineComposition
         assert runtime_id == capsule.runtime_id
@@ -1318,6 +1323,60 @@ def test_process_bound_coordinator_failure_blocks_project_scan_and_completion(
     assert control.head.recovery_only
     assert control.head.owner is not None
     assert control.head.owner.state == "RECOVERY_REQUIRED"
+
+
+@pytest.mark.parametrize(
+    ("current_boot", "expected"),
+    [
+        ("fedcba98-7654-3210-fedc-ba9876543210", "READY"),
+        ("01234567-89ab-cdef-0123-456789abcdef", "GLOBAL_UNSAFE"),
+        (None, "GLOBAL_UNSAFE"),
+    ],
+)
+def test_abandoned_recovery_validates_remounted_runtime_directory_with_boot_context(
+    tmp_path: Any, monkeypatch: Any, current_boot: str | None, expected: str
+) -> None:
+    resources, control, capsule, _digest = _process_bound_resources(tmp_path)
+    capsule = capsule.model_copy(
+        update={
+            "runtime_dir": capsule.runtime_dir.model_copy(
+                update={"device": capsule.runtime_dir.device + 1}
+            )
+        }
+    )
+    resources.invocations = _ProcessUseJournal(())
+    owner = control.head.owner
+    assert owner is not None
+    monkeypatch.setattr(product_recovery, "_load_process_bound_capsule", lambda *_args: capsule)
+    monkeypatch.setattr(ProductLiveCodexComposition, "validate_binary", lambda *_args: None)
+    if current_boot is None:
+
+        def unavailable() -> str:
+            raise LocalProcessObservationError("boot id unavailable")
+
+        monkeypatch.setattr(product_recovery, "read_current_boot_id", unavailable)
+    else:
+        monkeypatch.setattr(product_recovery, "read_current_boot_id", lambda: current_boot)
+    monkeypatch.setattr(
+        product_recovery, "observe_process", lambda _identity: SimpleNamespace(status="ABSENT")
+    )
+    monkeypatch.setattr(product_recovery, "read_current_process_identity", lambda: owner.process)
+
+    async def scan(*_args: Any, **_kwargs: Any) -> ProductRecoveryAssessment:
+        return ProductRecoveryAssessment("READY")
+
+    monkeypatch.setattr(product_recovery, "_scan_projects", scan)
+    owner_lock: Any = SimpleNamespace(validate_for_root=lambda *_args: None)
+    result = recover_abandoned_product_generation(
+        resources,
+        owner_lock,
+        expected_resource_digest="b" * 64,
+        offline_composition=ProductLiveCodexComposition(),
+    )
+    assert result.status == expected
+    assert bool(control.writes) == (expected == "READY")
+    if expected == "GLOBAL_UNSAFE":
+        assert result.detail == "retained fake AppServer identity changed"
 
 
 def test_process_bound_empty_capsule_profile_history_is_recovered_as_empty_and_scan_proceeds(

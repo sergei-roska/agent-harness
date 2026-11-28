@@ -131,6 +131,9 @@ def _validate_record(
     runtime_id: str,
     owner_generation: int,
     profile_id: str,
+    *,
+    stored_boot_id: str | None = None,
+    current_boot_id: str | None = None,
 ) -> _ValidatedRecord:
     parent = record.intent
     if (
@@ -168,7 +171,13 @@ def _validate_record(
                 if sequence == 2 and previous_observed is None:
                     raise ValueError("OBSERVED-to-PROVEN_EMPTY transition has no OBSERVED event")
                 evidence = decode_proven_empty_process_use(
-                    event.event_payload, parent, intent, capsule, previous_observed
+                    event.event_payload,
+                    parent,
+                    intent,
+                    capsule,
+                    previous_observed,
+                    stored_boot_id=stored_boot_id,
+                    current_boot_id=current_boot_id,
                 )
                 if event.recorded_at < max(
                     evidence.unit_observation_after.observed_at,
@@ -195,11 +204,22 @@ def validate_process_use_record(
     runtime_id: str,
     owner_generation: int,
     profile_id: str,
+    *,
+    stored_boot_id: str | None = None,
+    current_boot_id: str | None = None,
 ) -> ValidatedProcessUseRecord:
     """Validate a complete retained record history and return its exact typed V2 intent."""
     if type(capsule) is not RecoveryCapsuleV2:
         raise TypeError("process-use record validation requires RecoveryCapsuleV2")
-    validated = _validate_record(record, capsule, runtime_id, owner_generation, profile_id)
+    validated = _validate_record(
+        record,
+        capsule,
+        runtime_id,
+        owner_generation,
+        profile_id,
+        stored_boot_id=stored_boot_id,
+        current_boot_id=current_boot_id,
+    )
     return ValidatedProcessUseRecord(intent=validated.intent, terminal=validated.terminal)
 
 
@@ -209,6 +229,9 @@ def _read_profile_records(
     runtime_id: str,
     owner_generation: int,
     profile_id: str,
+    *,
+    stored_boot_id: str | None = None,
+    current_boot_id: str | None = None,
 ) -> tuple[_ValidatedRecord, ...]:
     cursor: ProviderProcessUseCursor | None = None
     watermark: int | None = None
@@ -225,7 +248,15 @@ def _read_profile_records(
             seen_ids.add(parent.process_use_id)
             if parent.profile_id == profile_id:
                 selected.append(
-                    _validate_record(record, capsule, runtime_id, owner_generation, profile_id)
+                    _validate_record(
+                        record,
+                        capsule,
+                        runtime_id,
+                        owner_generation,
+                        profile_id,
+                        stored_boot_id=stored_boot_id,
+                        current_boot_id=current_boot_id,
+                    )
                 )
         next_cursor = page.next_cursor
         if next_cursor is None:
@@ -258,6 +289,9 @@ def _read_generation_records(
     capsule: RecoveryCapsuleV2,
     runtime_id: str,
     owner_generation: int,
+    *,
+    stored_boot_id: str | None = None,
+    current_boot_id: str | None = None,
 ) -> tuple[_ValidatedRecord, ...]:
     cursor: ProviderProcessUseCursor | None = None
     watermark: int | None = None
@@ -275,7 +309,15 @@ def _read_generation_records(
             if parent.profile_id not in {item.profile_id for item in capsule.profiles}:
                 raise ProcessUseRecoveryError("process-use profile is absent from the capsule")
             selected.append(
-                _validate_record(record, capsule, runtime_id, owner_generation, parent.profile_id)
+                _validate_record(
+                    record,
+                    capsule,
+                    runtime_id,
+                    owner_generation,
+                    parent.profile_id,
+                    stored_boot_id=stored_boot_id,
+                    current_boot_id=current_boot_id,
+                )
             )
         next_cursor = page.next_cursor
         if next_cursor is None:
@@ -513,6 +555,8 @@ async def recover_profile_process_uses(
     _locked_result_consumer: _LockedResultConsumer | None = None,
     _authority_check: Callable[[], None] | None = None,
     _offline_composition: object | None = None,
+    stored_boot_id: str | None = None,
+    current_boot_id: str | None = None,
 ) -> ProcessUseRecoveryResult:
     """Run recovery and release its profile lock before returning, for compatibility."""
     async with recover_profile_process_use_session(
@@ -534,6 +578,8 @@ async def recover_profile_process_uses(
         _locked_result_consumer=_locked_result_consumer,
         _authority_check=_authority_check,
         _offline_composition=_offline_composition,
+        stored_boot_id=stored_boot_id,
+        current_boot_id=current_boot_id,
     ) as session:
         return session.result
 
@@ -565,6 +611,8 @@ async def recover_profile_process_use_session(
     _locked_result_consumer: _LockedResultConsumer | None = None,
     _authority_check: Callable[[], None] | None = None,
     _offline_composition: object | None = None,
+    stored_boot_id: str | None = None,
+    current_boot_id: str | None = None,
 ) -> AsyncIterator[ProcessUseRecoverySession]:
     """Recover every retained V2 process use for one profile under caller-owned fences.
 
@@ -608,6 +656,51 @@ async def recover_profile_process_use_session(
         _subtree_observer = _offline_composition.observe_subtree
         _inventory_observer = _offline_composition.observe_profile_inventory
 
+    def open_recorded_manager(
+        intent: CodexProcessUseIntentV2,
+        parent: ProviderProcessUseIntent,
+        recorded_capsule: RecoveryCapsuleV2,
+    ) -> AbstractAsyncContextManager[PinnedManagerAnchor]:
+        if _manager_factory is pinned_manager_anchor:
+            return pinned_manager_anchor(
+                intent,
+                parent,
+                recorded_capsule,
+                stored_boot_id=stored_boot_id,
+                current_boot_id=current_boot_id,
+            )
+        return _manager_factory(intent, parent, recorded_capsule)
+
+    def observe_recorded_subtree(
+        intent: CodexProcessUseIntentV2,
+        parent: ProviderProcessUseIntent,
+        recorded_capsule: RecoveryCapsuleV2,
+    ) -> CgroupV2SubtreeSnapshot:
+        if _subtree_observer is observe_cgroup_v2_subtree_snapshot:
+            return observe_cgroup_v2_subtree_snapshot(
+                intent,
+                parent,
+                recorded_capsule,
+                stored_boot_id=stored_boot_id,
+                current_boot_id=current_boot_id,
+            )
+        return _subtree_observer(intent, parent, recorded_capsule)
+
+    def observe_recorded_inventory(
+        intent: CodexProcessUseIntentV2,
+        parent: ProviderProcessUseIntent,
+        recorded_capsule: RecoveryCapsuleV2,
+    ) -> CgroupV2ProfileScopeInventory:
+        if _inventory_observer is observe_cgroup_v2_profile_scope_inventory:
+            return observe_cgroup_v2_profile_scope_inventory(
+                intent,
+                parent,
+                recorded_capsule,
+                stored_boot_id=stored_boot_id,
+                current_boot_id=current_boot_id,
+            )
+        return _inventory_observer(intent, parent, recorded_capsule)
+
     def check_authority() -> None:
         if _authority_check is not None:
             _authority_check()
@@ -616,17 +709,30 @@ async def recover_profile_process_use_session(
 
     async with recovery_fence:
         check_authority()
-        verify_capsule_physical_identities(capsule)
+        verify_capsule_physical_identities(
+            capsule, stored_boot_id=stored_boot_id, current_boot_id=current_boot_id
+        )
         check_authority()
         generation_records: tuple[_ValidatedRecord, ...] | None = None
         if target_invocation_key is None:
             records = _read_profile_records(
-                journal, capsule, runtime_id, owner_generation, profile_id
+                journal,
+                capsule,
+                runtime_id,
+                owner_generation,
+                profile_id,
+                stored_boot_id=stored_boot_id,
+                current_boot_id=current_boot_id,
             )
         else:
             check_authority()
             generation_records = _read_generation_records(
-                journal, capsule, runtime_id, owner_generation
+                journal,
+                capsule,
+                runtime_id,
+                owner_generation,
+                stored_boot_id=stored_boot_id,
+                current_boot_id=current_boot_id,
             )
             check_authority()
             records = tuple(
@@ -653,7 +759,7 @@ async def recover_profile_process_use_session(
         # every unresolved record before contending on the inherited profile lock.
         for item in pending:
             check_authority()
-            async with _manager_factory(item.intent, item.parent, capsule) as anchor:
+            async with open_recorded_manager(item.intent, item.parent, capsule) as anchor:
                 check_authority()
                 check_authority()
                 initial_unit = await _unit_observer(item.intent, item.parent, capsule, anchor)
@@ -676,7 +782,7 @@ async def recover_profile_process_use_session(
                 post_stop = await _unit_observer(item.intent, item.parent, capsule, anchor)
                 check_authority()
                 _check_unit_observation(post_stop, item.intent)
-                initial = _subtree_observer(item.intent, item.parent, capsule)
+                initial = observe_recorded_subtree(item.intent, item.parent, capsule)
                 check_authority()
                 _check_empty_snapshot(initial, item.intent, capsule)
                 if post_stop.observed_at > initial.started_at:
@@ -696,7 +802,7 @@ async def recover_profile_process_use_session(
             check_authority()
             for item in selected_records:
                 check_authority()
-                async with _manager_factory(item.intent, item.parent, capsule) as anchor:
+                async with open_recorded_manager(item.intent, item.parent, capsule) as anchor:
                     check_authority()
                     check_authority()
                     manager_before = await anchor.revalidate()
@@ -705,7 +811,7 @@ async def recover_profile_process_use_session(
                     before = await _unit_observer(item.intent, item.parent, capsule, anchor)
                     check_authority()
                     _check_unit_observation(before, item.intent)
-                    filesystem = _subtree_observer(item.intent, item.parent, capsule)
+                    filesystem = observe_recorded_subtree(item.intent, item.parent, capsule)
                     _check_empty_snapshot(filesystem, item.intent, capsule)
                     prior_snapshot = initial_snapshots.get(item.intent.process_use_id)
                     if prior_snapshot is not None and (
@@ -748,6 +854,8 @@ async def recover_profile_process_use_session(
                         item.intent,
                         capsule,
                         item.previous_observed,
+                        stored_boot_id=stored_boot_id,
+                        current_boot_id=current_boot_id,
                     )
                     if type(checked_evidence) is not CodexProvenEmptyProcessUseV2:
                         raise ValueError("fresh PROVEN_EMPTY evidence must be V2")
@@ -766,14 +874,14 @@ async def recover_profile_process_use_session(
 
             inventory_intent = records[0]
             check_authority()
-            async with _manager_factory(
+            async with open_recorded_manager(
                 inventory_intent.intent, inventory_intent.parent, capsule
             ) as inventory_anchor:
                 check_authority()
                 check_authority()
                 await inventory_anchor.revalidate()
                 check_authority()
-                inventory = _inventory_observer(
+                inventory = observe_recorded_inventory(
                     inventory_intent.intent, inventory_intent.parent, capsule
                 )
                 check_authority()
@@ -798,10 +906,23 @@ async def recover_profile_process_use_session(
             # stay terminal; newly appended proofs are re-read and validated on the next pass.
             check_authority()
             latest_records = (
-                _read_generation_records(journal, capsule, runtime_id, owner_generation)
+                _read_generation_records(
+                    journal,
+                    capsule,
+                    runtime_id,
+                    owner_generation,
+                    stored_boot_id=stored_boot_id,
+                    current_boot_id=current_boot_id,
+                )
                 if generation_records is not None
                 else _read_profile_records(
-                    journal, capsule, runtime_id, owner_generation, profile_id
+                    journal,
+                    capsule,
+                    runtime_id,
+                    owner_generation,
+                    profile_id,
+                    stored_boot_id=stored_boot_id,
+                    current_boot_id=current_boot_id,
                 )
             )
             check_authority()
@@ -818,6 +939,8 @@ async def recover_profile_process_use_session(
                     capsule,
                     evidences[process_use_id],
                     clock(),
+                    stored_boot_id=stored_boot_id,
+                    current_boot_id=current_boot_id,
                 )
                 check_authority()
                 profile_lock.revalidate()
@@ -849,7 +972,12 @@ async def recover_profile_process_use_session(
             if generation_records is not None:
                 check_authority()
                 post_append_records = _read_generation_records(
-                    journal, capsule, runtime_id, owner_generation
+                    journal,
+                    capsule,
+                    runtime_id,
+                    owner_generation,
+                    stored_boot_id=stored_boot_id,
+                    current_boot_id=current_boot_id,
                 )
                 check_authority()
                 expected_record_map = {

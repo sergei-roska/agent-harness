@@ -551,6 +551,34 @@ def test_physical_capture_rejects_changed_executable_content(tmp_path: Path) -> 
         verify_capsule_physical_identities(capsule)
 
 
+def test_runtime_directory_device_change_is_not_a_copied_state_root(tmp_path: Path) -> None:
+    capsule = _make_capsule(tmp_path)
+    remounted = capsule.model_copy(
+        update={
+            "runtime_dir": capsule.runtime_dir.model_copy(
+                update={"device": capsule.runtime_dir.device + 1}
+            )
+        }
+    )
+    stored = "01234567-89ab-cdef-0123-456789abcdef"
+    current = "fedcba98-7654-3210-fedc-ba9876543210"
+    verify_capsule_physical_identities(remounted, stored_boot_id=stored, current_boot_id=current)
+    for boot in (None, stored):
+        with pytest.raises(ValueError, match="physical path identity changed"):
+            verify_capsule_physical_identities(
+                remounted, stored_boot_id=stored, current_boot_id=boot
+            )
+    moved_root = capsule.model_copy(
+        update={
+            "profiles_root": capsule.profiles_root.model_copy(
+                update={"device": capsule.profiles_root.device + 1}
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="physical path identity changed"):
+        verify_capsule_physical_identities(moved_root)
+
+
 def test_executable_mutation_before_named_reopen_is_rejected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

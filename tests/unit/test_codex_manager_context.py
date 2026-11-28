@@ -1218,6 +1218,66 @@ async def test_manager_root_replacement_has_a_step_four_reason(
     assert error.value.reason == "MANAGER_ROOT_IDENTITY_CHANGED"
 
 
+_STORED_BOOT_ID = "01234567-89ab-cdef-0123-456789abcdef"
+_CURRENT_BOOT_ID = "fedcba98-7654-3210-fedc-ba9876543210"
+
+
+def _replace_control_group_directory(path: Path) -> None:
+    """Recreate one ControlGroup directory so only its inode changes."""
+    previous = _identity(path)
+    replaced = path.with_name(f"old-{path.name}")
+    path.rename(replaced)
+    path.mkdir(mode=0o700)
+    os.chmod(path, previous.mode)
+    current = _identity(path)
+    assert current.inode != previous.inode
+    assert current.device == previous.device
+    assert current.path == previous.path
+    assert current.owner_uid == previous.owner_uid
+    assert current.mode == previous.mode
+
+
+@pytest.mark.asyncio
+async def test_reboot_reattests_manager_root_when_device_and_path_match(tmp_path: Path) -> None:
+    setup = _setup(tmp_path)
+    manager_path = setup[3]
+    stored = setup[1].manager_control_group_root_identity
+    _replace_control_group_directory(manager_path)
+    options = dict(setup[7])
+    async with pinned_manager_anchor(
+        setup[1],
+        setup[2],
+        setup[0],
+        stored_boot_id=_STORED_BOOT_ID,
+        current_boot_id=_CURRENT_BOOT_ID,
+        **options,
+    ) as pinned:
+        attested = pinned.before.manager_control_group_root_identity
+        assert attested.inode == manager_path.stat().st_ino
+        assert attested.inode != stored.inode
+        assert attested.device == stored.device
+        assert attested.path == stored.path
+        assert await pinned.revalidate()
+
+
+@pytest.mark.asyncio
+async def test_same_boot_control_group_inode_change_is_refused(tmp_path: Path) -> None:
+    setup = _setup(tmp_path)
+    _replace_control_group_directory(setup[3])
+    options = dict(setup[7])
+    with pytest.raises(ManagerAttestationError) as error:
+        async with pinned_manager_anchor(
+            setup[1],
+            setup[2],
+            setup[0],
+            stored_boot_id=_STORED_BOOT_ID,
+            current_boot_id=_STORED_BOOT_ID,
+            **options,
+        ):
+            pytest.fail("a same-boot ControlGroup replacement reached the anchor body")
+    assert error.value.reason == "MANAGER_ROOT_IDENTITY_CHANGED"
+
+
 def _retained_snapshot(**updates: Any) -> ManagerAnchorSnapshot:
     root = "/user.slice/user-1000.slice/user@1000.service"
     identity = PhysicalIdentity(

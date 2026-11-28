@@ -54,6 +54,7 @@ from agent_harness.providers.codex.process_use_recovery import (
     ProcessUseRecoveryError,
     recover_profile_process_use_session,
     recover_profile_process_uses,
+    validate_process_use_record,
 )
 from agent_harness.providers.codex.profile_recovery_lock import (
     ProfileRecoveryLockBusy,
@@ -1377,6 +1378,81 @@ async def test_terminal_process_use_id_is_not_replayed(tmp_path: Path) -> None:
     assert (
         sum(operation.startswith(f"unit-{intent.process_use_id}-") for operation in operations) == 6
     )
+
+
+@pytest.mark.asyncio
+async def test_reboot_manager_identity_is_written_and_replayed(tmp_path: Path) -> None:
+    capsule, intent, _parent, journal = _setup(tmp_path)
+    operations: list[str] = []
+    stored_boot = "01234567-89ab-cdef-0123-456789abcdef"
+    current_boot = "fedcba98-7654-3210-fedc-ba9876543210"
+    new_root = intent.manager_control_group_root_identity.model_copy(
+        update={"inode": intent.manager_control_group_root_identity.inode + 1}
+    )
+    observed_intent = intent.model_copy(update={"manager_control_group_root_identity": new_root})
+
+    def dependencies(*, terminal: bool) -> dict[str, Any]:
+        unit, filesystem, inventory = _batch_observers(
+            capsule,
+            (intent,),
+            operations,
+            terminal_ids=frozenset({intent.process_use_id}) if terminal else frozenset(),
+        )
+        return {
+            "recovery_fence": _fence(journal, operations),
+            "stop_guard": _StopGuard(),
+            "_manager_factory": _factory(observed_intent, capsule, operations),
+            "_unit_observer": unit,
+            "_subtree_observer": filesystem,
+            "_inventory_observer": inventory,
+            "_clock": lambda: NOW + timedelta(seconds=30),
+            "stored_boot_id": stored_boot,
+            "current_boot_id": current_boot,
+        }
+
+    first = await recover_profile_process_uses(
+        intent.runtime_id,
+        intent.owner_generation,
+        intent.profile_id,
+        capsule,
+        journal,
+        **dependencies(terminal=False),
+    )
+    assert first.recovered_process_use_ids == (intent.process_use_id,)
+    assert len(journal.record.events) == 1
+    assert journal.record.events[0].event_kind == "PROVEN_EMPTY"
+    validated = validate_process_use_record(
+        journal.record,
+        capsule,
+        intent.runtime_id,
+        intent.owner_generation,
+        intent.profile_id,
+        stored_boot_id=stored_boot,
+        current_boot_id=current_boot,
+    )
+    assert validated.terminal
+    with pytest.raises((ValueError, ProcessUseRecoveryError)):
+        validate_process_use_record(
+            journal.record,
+            capsule,
+            intent.runtime_id,
+            intent.owner_generation,
+            intent.profile_id,
+            stored_boot_id=stored_boot,
+            current_boot_id=stored_boot,
+        )
+
+    second = await recover_profile_process_uses(
+        intent.runtime_id,
+        intent.owner_generation,
+        intent.profile_id,
+        capsule,
+        journal,
+        **dependencies(terminal=True),
+    )
+    assert second.events == ()
+    assert second.already_proven_empty_ids == (intent.process_use_id,)
+    assert len(journal.record.events) == 1
 
 
 @pytest.mark.asyncio

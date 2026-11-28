@@ -30,6 +30,7 @@ from agent_harness.providers.codex.recovery_capsule import (
     PhysicalIdentity,
     RecoveryCapsule,
     RecoveryCapsuleV2,
+    attest_manager_root_identity,
     capsule_sha256,
 )
 from agent_harness.state.invocations import (
@@ -1202,6 +1203,9 @@ def validate_proven_empty_process_use(
     intent: CodexProcessUseIntentV2,
     capsule: RecoveryCapsule,
     previous_observed: CodexObservedProcessUseV2 | None,
+    *,
+    stored_boot_id: str | None = None,
+    current_boot_id: str | None = None,
 ) -> CodexProvenEmptyEvidence:
     """Validate structural empty-boundary evidence against a V2 locator and capsule.
 
@@ -1246,10 +1250,20 @@ def validate_proven_empty_process_use(
         or checked_evidence.resolver_version != checked_intent.resolver_version
         or checked_evidence.unit_slice != checked_intent.unit_slice
         or checked_evidence.manager_control_group_root != checked_intent.manager_control_group_root
-        or checked_evidence.manager_control_group_root_identity_before
-        != checked_intent.manager_control_group_root_identity
-        or checked_evidence.manager_control_group_root_identity_after
-        != checked_intent.manager_control_group_root_identity
+        or attest_manager_root_identity(
+            checked_evidence.manager_control_group_root_identity_before,
+            checked_intent.manager_control_group_root_identity,
+            stored_boot_id=stored_boot_id,
+            current_boot_id=current_boot_id,
+        )
+        != checked_evidence.manager_control_group_root_identity_before
+        or attest_manager_root_identity(
+            checked_evidence.manager_control_group_root_identity_after,
+            checked_intent.manager_control_group_root_identity,
+            stored_boot_id=stored_boot_id,
+            current_boot_id=current_boot_id,
+        )
+        != checked_evidence.manager_control_group_root_identity_after
         or checked_intent.manager_control_group_root_identity.path
         != _manager_root_physical_path(checked_capsule, checked_intent.manager_control_group_root)
         or checked_evidence.unit_component != checked_intent.unit_component
@@ -1326,6 +1340,9 @@ def encode_proven_empty_process_use(
     intent: CodexProcessUseIntentV2,
     capsule: RecoveryCapsule,
     previous_observed: CodexObservedProcessUseV2 | None,
+    *,
+    stored_boot_id: str | None = None,
+    current_boot_id: str | None = None,
 ) -> bytes:
     """Validate copied V2 evidence and encode its canonical structural record.
 
@@ -1334,7 +1351,15 @@ def encode_proven_empty_process_use(
     if type(evidence) is not CodexProvenEmptyProcessUseV2:
         raise TypeError("new PROVEN_EMPTY evidence must be exactly CodexProvenEmptyProcessUseV2")
     return _encode_model(
-        validate_proven_empty_process_use(evidence, parent, intent, capsule, previous_observed)
+        validate_proven_empty_process_use(
+            evidence,
+            parent,
+            intent,
+            capsule,
+            previous_observed,
+            stored_boot_id=stored_boot_id,
+            current_boot_id=current_boot_id,
+        )
     )
 
 
@@ -1344,6 +1369,9 @@ def decode_proven_empty_process_use(
     intent: CodexProcessUseIntentV2,
     capsule: RecoveryCapsule,
     previous_observed: CodexObservedProcessUseV2 | None,
+    *,
+    stored_boot_id: str | None = None,
+    current_boot_id: str | None = None,
 ) -> CodexProvenEmptyEvidence:
     """Decode canonical structural empty-boundary evidence and validate every binding.
 
@@ -1357,7 +1385,15 @@ def decode_proven_empty_process_use(
         raise ValueError("PROVEN_EMPTY payload is invalid") from error
     if _encode_model(evidence) != payload:
         raise ValueError("PROVEN_EMPTY payload is not canonical")
-    return validate_proven_empty_process_use(evidence, parent, intent, capsule, previous_observed)
+    return validate_proven_empty_process_use(
+        evidence,
+        parent,
+        intent,
+        capsule,
+        previous_observed,
+        stored_boot_id=stored_boot_id,
+        current_boot_id=current_boot_id,
+    )
 
 
 def observed_event_input(
@@ -1385,6 +1421,9 @@ def proven_empty_event_input(
     capsule: RecoveryCapsuleV2,
     evidence: CodexProvenEmptyProcessUseV2,
     recorded_at: datetime,
+    *,
+    stored_boot_id: str | None = None,
+    current_boot_id: str | None = None,
 ) -> ProviderProcessUseEventInput:
     """Prepare a validated next PROVEN_EMPTY journal event without appending it.
 
@@ -1440,6 +1479,8 @@ def proven_empty_event_input(
                 checked_intent,
                 checked_capsule,
                 previous_observed,
+                stored_boot_id=stored_boot_id,
+                current_boot_id=current_boot_id,
             )
             latest_fact_at = max(
                 stored_evidence.unit_observation_after.observed_at,
@@ -1465,6 +1506,8 @@ def proven_empty_event_input(
         checked_intent,
         checked_capsule,
         previous_observed,
+        stored_boot_id=stored_boot_id,
+        current_boot_id=current_boot_id,
     )
     event_input = ProviderProcessUseEventInput(
         process_use_id=checked_record.intent.process_use_id,
@@ -1479,6 +1522,8 @@ def proven_empty_event_input(
         checked_intent,
         checked_capsule,
         previous_observed,
+        stored_boot_id=stored_boot_id,
+        current_boot_id=current_boot_id,
     )
     latest_fact_at = max(
         checked_evidence.unit_observation_after.observed_at,

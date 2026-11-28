@@ -36,6 +36,7 @@ from agent_harness.providers.codex.process_use import (
 from agent_harness.providers.codex.recovery_capsule import (
     MAX_EXECUTABLE_BYTES,
     RecoveryCapsuleV2,
+    attest_manager_root_identity,
     capsule_sha256,
     verify_capsule_physical_identities,
 )
@@ -426,15 +427,25 @@ async def observe_exact_unit(
     checked = validate_process_use_intent(intent, parent, capsule)
     if capsule.observer_protocol != "busctl-exact-user-unit-v1":
         raise _fail("unsupported exact-unit observer protocol")
+    attested_root = anchor.before.manager_control_group_root_identity
+    accepted_root = attest_manager_root_identity(
+        attested_root,
+        checked.manager_control_group_root_identity,
+        stored_boot_id=anchor._manager_root_stored_boot_id,
+        current_boot_id=anchor._manager_root_current_boot_id,
+    )
     if (
         anchor.before.manager_control_group != checked.manager_control_group_root
-        or anchor.before.manager_control_group_root_identity
-        != checked.manager_control_group_root_identity
+        or accepted_root != attested_root
         or anchor.before.user_service_unit_name != f"user@{capsule.runtime_uid}.service"
         or anchor.capsule_digest != capsule_sha256(capsule)
     ):
         raise _fail("manager anchor does not match the process-use locator")
-    verify_capsule_physical_identities(capsule)
+    verify_capsule_physical_identities(
+        capsule,
+        stored_boot_id=anchor._manager_root_stored_boot_id,
+        current_boot_id=anchor._manager_root_current_boot_id,
+    )
     fd = _open_busctl(capsule)
     try:
         await anchor.revalidate()
