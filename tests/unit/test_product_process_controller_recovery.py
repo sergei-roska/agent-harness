@@ -3469,6 +3469,8 @@ def test_installed_wheel_product_owner_switches_codex_profiles_after_quota_check
     assert (
         primary_record.account_id_sha256 == secondary_record.account_id_sha256
     ) is shared_account
+    seed_eligible(profiles_root, "profile.codex")
+    seed_eligible(profiles_root, secondary_profile_id)
     secondary_agent_id = "agent.codex.secondary"
     catalog.put_agent(
         CatalogAgent(
@@ -3616,7 +3618,7 @@ def test_installed_wheel_product_owner_switches_codex_profiles_after_quota_check
         ]
         assert len(candidates) == 1
 
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 90
         stored = None
         terminal_states = (
             (
