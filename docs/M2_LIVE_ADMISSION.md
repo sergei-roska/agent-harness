@@ -6,6 +6,10 @@ mutation, paid use, or a model turn. Evidence from the 2026-11-04 live record is
 historical and belongs to the earlier adapter/configuration path; it is not current
 live acceptance of the hardened path.
 
+Update 2026-11-28: the matrix below is a historical snapshot. Later offline and
+owner-authorized live observations do not close S1 or create standing authorization
+for another live check.
+
 ## Evidence matrix
 
 | Boundary | Offline evidence | Historical live evidence (2026-11-04) | Current gap and status |
@@ -29,17 +33,18 @@ observed quota, or made a model turn. See [section 230](MASTER_PLAN.md#230-pinne
 
 The 2026-11-04 authorization covered at most ten subscription threads on Codex
 Home, with no credits, reset-credit use, login, or account switching. All ten were
-used. No new live model-turn allowance is currently recorded. Any new bounded
-live-check authorization, including the binary/profile and action limits, must be
-obtained before probes; it is not implied by the earlier authorization. A candidate binary
-is available, but use of that candidate and its App Server check still require a new bounded
-authorization.
+used. Later owner-authorized activity was limited to its recorded actions. It does
+not provide a standing allowance for future S2 checks. Any further check that can
+start Codex, read quota, run a model turn, or change account state needs fresh,
+action-specific authorization with the binary, profile, purpose, limits and stop
+conditions recorded before execution. A candidate binary is available, but use of
+that candidate and its App Server check remain outside this inventory's authority.
 
-Only two decisions remain user-owned for this inventory: the paid-use scope (if
-any), and authorization limits for a new bounded live check. Exact CLI candidates,
-current source behavior, and evidence status are technical findings. Developer v1
-is definition-approved but not active; this inventory neither activates it nor
-retries the previously blocked catalog write.
+The user-owned decisions for this live-admission lane are paid-use scope, if any,
+and authorization limits for future S2 checks. Exact CLI candidates, current source
+behavior, and evidence status are technical findings. Developer and Reviewer/Tester
+activation and live Task use are recorded elsewhere; this inventory neither broadens
+that authorization nor authorizes another Task.
 
 ## Source map
 
