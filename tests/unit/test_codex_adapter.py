@@ -1932,6 +1932,42 @@ async def test_unexpected_config_layer_refuses_before_a_thread(rig: Rig, layers:
     assert rig.methods() == ["initialize", "initialized", "account/read", "config/read"]
 
 
+async def test_config_warning_does_not_refuse_before_turn_start(rig: Rig) -> None:
+    summary = "loaded a project config the fixture must not echo"
+    foreign_path = "/workspace/.codex/config.toml"
+    rig.scenario(
+        notify_before_turn=[
+            {
+                "method": "configWarning",
+                "params": {"summary": summary, "path": foreign_path, "details": "project layer"},
+            }
+        ],
+        turn=[{"op": "complete", "status": "completed"}],
+    )
+    outcome = await rig.run()
+    result = result_of(outcome)
+    assert result.outcome == "SUCCEEDED" and result.effects == "NONE"
+    assert "turn/start" in rig.methods()
+    encoded = json.dumps(outcome.model_dump(mode="json"))
+    assert summary not in encoded
+    assert foreign_path not in encoded
+    assert "project layer" not in encoded
+
+
+async def test_generic_warning_does_not_refuse_before_turn_start(rig: Rig) -> None:
+    message = "helper PATH aliases are not available in this home"
+    rig.scenario(
+        notify_before_turn=[{"method": "warning", "params": {"message": message}}],
+        turn=[{"op": "complete", "status": "completed"}],
+    )
+    outcome = await rig.run()
+    result = result_of(outcome)
+    assert result.outcome == "SUCCEEDED" and result.effects == "NONE"
+    assert "turn/start" in rig.methods()
+    encoded = json.dumps(outcome.model_dump(mode="json"))
+    assert message not in encoded
+
+
 @pytest.mark.parametrize(
     "user_agent",
     [
