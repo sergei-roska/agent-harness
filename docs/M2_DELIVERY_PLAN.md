@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Current status (2026-11-27): M2 remains open. MASTER_PLAN sections 371-377 record live Developer and Reviewer/Tester Tasks, review/rework, and owner recovery after a host reboot. Sections 378-385 record Product UI reads and Task workflows; section 386 records local Codex profile retirement and section 387 records its Connections control. These dated results do not prove full live isolation or complete M2 acceptance. The owner deferred further UI redesign on 2026-11-27 while prioritizing M2 functionality; existing UI remains usable. Connections exposes confirmed local removal and distinct REMOVED/INCOMPLETE feedback, with retry guidance for incomplete cleanup. Remote account/session revocation and paid credit use remain unsupported; credit use remains disabled.
+Current status (2026-11-27): M2 remains open. MASTER_PLAN sections 371-377 record live Developer and Reviewer/Tester Tasks, review/rework, and owner recovery after a host reboot. Sections 378-385 record Product UI reads and Task workflows; section 386 records local Codex profile retirement and section 387 records its Connections control. These dated results do not prove full live isolation or complete M2 acceptance. The owner deferred further UI redesign on 2026-11-27 while prioritizing M2 functionality; existing UI remains usable. Connections exposes confirmed local removal and distinct REMOVED/INCOMPLETE feedback, with retry guidance for incomplete cleanup. The offline subscription-only in-turn guard is accepted (MASTER_PLAN section 127); paid-credit opt-in/enforcement is not implemented, live billing assurance is unverified, and remote account/session revocation remains unsupported. Credit use remains disabled.
 
 Planning baseline: `develop` at `6199d31`, refreshed through MASTER_PLAN section 387. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
@@ -1559,13 +1559,14 @@ and implementation briefs for missing enforcement, not a checklist-only completi
 Result: [M2 live-admission evidence inventory](M2_LIVE_ADMISSION.md) binds the exact CLI, mediated
 tools, native-discovery suppression, supported authentication provisioning, secret-storage
 mechanism, billing classification and in-turn guard to offline evidence, the dated 2026-11-04 live
-record, and explicit gaps. This is an inventory only: it does not close S1, establish current-path
-live safety, or authorize a probe. Define and implement any missing secret/reference or spending
-enforcement boundary before live admission; prove its refusal paths offline before S2. Never infer
-billing support from quota availability or an account label. Unknown/metered billing stays denied.
+record, and explicit gaps. The subscription-only in-turn guard has offline acceptance. This is an
+inventory only: it does not close S1, establish current-path live safety, or authorize a probe. Paid
+credit opt-in/enforcement and any missing secret/reference boundary remain open; prove refusal paths
+offline before S2. Never infer billing support from quota availability or an account label.
+Unknown/metered billing stays denied.
 Accept: no native tool, approval path or subprocess bypasses mediation; changed/revoked rights
 invalidate permission; logs/artifacts exclude secrets. The inventory records offline controls but
-keeps current-path live controls, auth/secret provisioning and billing/in-turn evidence open. Only
+keeps current-path live controls, auth/secret provisioning, and live billing/in-turn assurance open. Only
 paid-use scope and bounded live-check authorization are user decisions; resolve technical choices
 from source and supported evidence. A 2026-11-09 check of the official Codex authentication docs
 confirms the documented `file` store under `CODEX_HOME` and that `codex login status` reports the
@@ -2108,7 +2109,8 @@ acceptance. See [MASTER_PLAN section 316](MASTER_PLAN.md#316-m2-u1-mobile-route-
 
 Status: offline slice implemented on `feat/m2-u2-account-operations`: observe, check (non-turn, injected
 verifier), terminal login command display, disable and credit-use off are Product API actions with
-UI controls; credit use cannot be enabled until the Spending Guard exists. See
+UI controls; credit use cannot be enabled until paid-credit opt-in and enforcement exist. The
+subscription-only in-turn guard is separately implemented offline. See
 [MASTER_PLAN section 362](MASTER_PLAN.md#362-m2-u2-codex-profile-account-operations-2026-11-25) and the
 earlier read-only slice in [section 330](MASTER_PLAN.md#330-m2-u2-read-only-codex-profile-status-2026-11-24).
 Update 2026-11-25 ([section 364](MASTER_PLAN.md#364-m2-u2-quota-observation-re-enable-and-account-bucket-display-2026-11-25)):
