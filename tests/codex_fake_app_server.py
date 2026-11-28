@@ -13,7 +13,8 @@ request method (`test/...`) so a test can drive every failure mode. Arguments:
 Codex-mode scenario keys (all optional): user_agent (initialize userAgent), account (object
 or null), thread_id (thread/start ID; defaults to thr-1), requires_auth, layers
 ("generated" | "project" | "extra_user"), account_read/thread_start/turn_start
-("ok" | "error" | "hang" | "exit"), effective (thread/start echo overrides), turn (list of
+("ok" | "error" | "hang" | "exit"), effective (thread/start echo overrides),
+notify_before_turn (notifications emitted before the thread/start result), turn (list of
 steps: notify, item, server_request, await_reply, sleep, wait_interrupt, error, complete,
 exit, hang, stderr, spawn_grandchild) and on_interrupt ("complete" | "ignore" | "exit").
 """
@@ -316,6 +317,8 @@ def handle_codex_request(
         else:
             _STATE["cwd"] = params.get("cwd") or os.getcwd()
             _STATE["thread_id"] = scenario.get("thread_id", _THREAD_ID)
+            for note in scenario.get("notify_before_turn", []):
+                emit({"method": note["method"], "params": note.get("params", {})})
             respond(request_id, thread_start_result(params, scenario))
     elif method == "turn/start":
         mode = scenario.get("turn_start", "ok")
