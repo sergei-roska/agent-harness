@@ -3724,13 +3724,14 @@ def test_installed_wheel_product_owner_switches_codex_profiles_after_quota_check
 
 
 @pytest.mark.parametrize(
-    ("restart_after_wait", "change_after_wait"),
+    ("restart_after_wait", "wait_intervention"),
     (
         (False, "none"),
         (True, "none"),
         (False, "profile-disabled"),
         (False, "role-revoked"),
         (False, "profile-drift"),
+        (False, "wait-index-lost"),
     ),
     ids=(
         "same-generation",
@@ -3738,12 +3739,19 @@ def test_installed_wheel_product_owner_switches_codex_profiles_after_quota_check
         "profile-revoked",
         "role-revoked",
         "profile-drift",
+        "wait-index-lost",
     ),
 )
 def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_dispatch(
     tmp_path: Path,
     restart_after_wait: bool,
-    change_after_wait: Literal["none", "profile-disabled", "role-revoked", "profile-drift"],
+    wait_intervention: Literal[
+        "none",
+        "profile-disabled",
+        "role-revoked",
+        "profile-drift",
+        "wait-index-lost",
+    ],
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
     package_path = Path(agent_harness.__file__).resolve()
@@ -3965,7 +3973,7 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
             assert not observed.exists()
 
         release = profile_home / ".agent-harness-offline-quota-released"
-        if change_after_wait == "profile-disabled":
+        if wait_intervention == "profile-disabled":
             current_profile = catalog.get_profile("profile.codex")
             assert current_profile is not None and current_profile.enabled
             catalog.put_profile(
@@ -3977,7 +3985,7 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
                 ),
                 expected_settings_revision=current_profile.settings_revision,
             )
-        elif change_after_wait == "role-revoked":
+        elif wait_intervention == "role-revoked":
             current_role = catalog.get_role(fixture_role_id, 1)
             assert current_role is not None and current_role.approval is not None
             catalog.revoke_role_approval(
@@ -3987,7 +3995,7 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
                 at=datetime.now(UTC),
                 expected_events=current_role.approval_event_count,
             )
-        elif change_after_wait == "profile-drift":
+        elif wait_intervention == "profile-drift":
             current_profile = catalog.get_profile("profile.codex")
             assert current_profile is not None and current_profile.enabled
             catalog.put_profile(
@@ -4004,7 +4012,7 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
                 ),
                 expected_settings_revision=current_profile.settings_revision,
             )
-        elif change_after_wait == "none":
+        elif wait_intervention in {"none", "wait-index-lost"}:
             descriptor = os.open(
                 release,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
@@ -4014,7 +4022,11 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
                 stream.write(b"released\n")
                 stream.flush()
                 os.fsync(stream.fileno())
-        candidate_changed = change_after_wait != "none"
+        candidate_changed = wait_intervention in {
+            "profile-disabled",
+            "role-revoked",
+            "profile-drift",
+        }
         if candidate_changed:
             process_uses_before_due = resources.invocations.list_process_uses(
                 RUNTIME, stop_generation, limit=16
@@ -4024,16 +4036,20 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
                 record.intent.process_use_id for record in process_uses_before_due.records
             )
             process_use_count_before_due = len(process_uses_before_due.records)
-        waits.record(
-            QuotaWait(
-                project_id=project_id,
-                task_id=task_key.task_id,
-                reset_hint=wait.reset_hint,
-                next_check_at=datetime.now(UTC) - timedelta(seconds=1),
-                observed_at=wait.observed_at,
-                unknown_count=wait.unknown_count,
+        if wait_intervention == "wait-index-lost":
+            waits.remove(project_id, task_key.task_id)
+            assert waits.get(project_id, task_key.task_id) is None
+        else:
+            waits.record(
+                QuotaWait(
+                    project_id=project_id,
+                    task_id=task_key.task_id,
+                    reset_hint=wait.reset_hint,
+                    next_check_at=datetime.now(UTC) - timedelta(seconds=1),
+                    observed_at=wait.observed_at,
+                    unknown_count=wait.unknown_count,
+                )
             )
-        )
 
         if candidate_changed:
             deadline = time.monotonic() + 30
