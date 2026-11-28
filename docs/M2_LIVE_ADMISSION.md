@@ -105,7 +105,20 @@ This demonstrates the bounded three-round live workflow, two rework returns, and
 the user-review boundary after exhaustion. It strengthens M2-W2 live evidence but
 does not establish every W2 failure case or close M2. Live provider cancellation,
 automatic recovery and quota-wait continuation, profile switching, and full
-isolation remain open. No new Task or provider call was made during this audit.
+isolation remain open. No new Task or provider call was made during the read-only
+workflow inspection.
+
+An exact retry of the existing Product review POST was then applied to the stored
+`APPROVED` decision for `task.submission.b41cc64d7203413d8085752cbac82b80`, Run
+`run.1`, result artifact `artifact.result`. Before replay, the Task was
+`WAITING_FOR_APPROVAL` at revision 5 and the Run was `RUNNING` at revision 6.
+After replay, the Task was `COMPLETED` at revision 8 and the Run was `COMPLETED`
+at revision 8. The existing single Step and RESULT artifact remained unchanged;
+closure retained one USER_REVIEW artifact. The request applied the stored user
+decision without recording a new decision or dispatching a provider, starting a
+model turn, observing quota, changing an account or credential, or using paid
+credits. M2 remains open; this closure does not establish the remaining recovery,
+isolation, billing, or provider-cancellation evidence.
 
 ## Source map
 
