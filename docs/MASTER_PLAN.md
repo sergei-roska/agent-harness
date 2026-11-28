@@ -1,5 +1,9 @@
 # Agent Harness - Master Plan
 
+Product recovery workflow update (2026-11-28): current-Run execution detail exposes each displayed
+Attempt ID, so an UNKNOWN Attempt can be identified for the existing stopped-owner reconciliation
+command. This does not add a UI reconciliation action or change its process-bound checks.
+
 Recovery update (2026-11-28): abandoned process-bound recovery uses the retained and current boot
 IDs to validate a remounted user runtime directory and re-attest the user-manager ControlGroup root.
 Same-boot or unknown-boot runtime device changes, same-boot manager inode changes, and changed

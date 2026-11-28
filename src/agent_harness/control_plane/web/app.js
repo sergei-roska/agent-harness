@@ -2257,6 +2257,7 @@
       let previous = 0;
       return step.attempts.every(attempt => {
         if (!isPlainProductObject(attempt) || !Number.isSafeInteger(attempt.attempt_number) || attempt.attempt_number <= previous ||
+            (attempt.attempt_id !== undefined && !validOpaqueProductId(attempt.attempt_id)) ||
             !outcomes.includes(attempt.outcome) || !validOpaqueProductId(attempt.provider_id) ||
             !validOpaqueProductId(attempt.profile_id) ||
             !optionalTimestamp(attempt.started_at) || !optionalTimestamp(attempt.finished_at)) return false;
@@ -2296,10 +2297,16 @@
             attemptItem.append(el('div', { className: 'task-row-summary' }, [el('strong', { text: 'Attempt ' + attempt.attempt_number }), statusBadge(attempt.outcome)]));
             const attemptFacts = el('div', { className: 'fact-list' });
             const fields = [['Assigned provider', attempt.provider_id], ['Assigned profile', attempt.profile_id]];
+            if (attempt.attempt_id) fields.unshift(['Attempt ID', attempt.attempt_id]);
             if (attempt.started_at) fields.push(['Started', attempt.started_at]);
             if (attempt.finished_at) fields.push(['Finished', attempt.finished_at]);
             fields.forEach(([label, value]) => attemptFacts.append(el('div', { className: 'fact-row' }, [el('strong', { text: label }), el('span', { text: value })])));
             attemptItem.append(attemptFacts);
+            if (detail.task.state === 'RECOVERING' && attempt.outcome === 'UNKNOWN') {
+              attemptItem.append(el('p', { className: 'help', text: attempt.attempt_id ?
+                'This Attempt needs an explicit reconciliation decision. Use its Attempt ID with the stopped-owner operator command.' :
+                'This Attempt needs an explicit reconciliation decision, but its ID is unavailable in this response.' }));
+            }
             attempts.append(attemptItem);
           });
           item.append(attempts);

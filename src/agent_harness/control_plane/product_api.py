@@ -1672,6 +1672,7 @@ def _run_progress(stored: StoredExecutionBundle) -> dict[str, Any]:
                 "attempt_count": counts[step.step_id],
                 "attempts": [
                     {
+                        "attempt_id": attempt.attempt_id,
                         "attempt_number": attempt.attempt_number,
                         "outcome": attempt.outcome,
                         "provider_id": attempt.provider_id,

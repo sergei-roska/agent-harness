@@ -2003,6 +2003,7 @@ def test_product_task_detail_returns_exact_task_run_and_declared_artifact_metada
         "attempt_count": 10,
         "attempts": [
             {
+                "attempt_id": f"attempt.{number}",
                 "attempt_number": number,
                 "outcome": "UNKNOWN" if number == 10 else "SUCCEEDED",
                 "provider_id": "provider.fake",
