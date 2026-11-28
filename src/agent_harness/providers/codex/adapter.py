@@ -1189,7 +1189,7 @@ class CodexAppServerAdapter:
             )
             session.client = client
         initialized = await self._race(session, client.start())
-        # Observed and recorded for audit only; the CLI version is never a gate.
+        # Version token only, for audit. _finish copies it onto the result. Never a gate.
         session.cli_version = observed_cli_version(initialized)
         account = await self._check_account(session, client)
         session.account = account
@@ -2415,6 +2415,7 @@ class CodexAppServerAdapter:
             error=error,
             quota=quota,
             provider_session_ref=session.thread_id,
+            observed_cli_version=session.cli_version,
         )
         messages = session.messages
         latest_dropped = session.latest_dropped_message

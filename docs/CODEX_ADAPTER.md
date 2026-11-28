@@ -63,8 +63,10 @@ an existing absolute directory. Then:
    with the lock descriptor passed to the scoped child, the real `method_policy.check_outgoing`
    (every message of every phase passes it) and an approval handler.
 2. After `initialize`, the version is observed from the result's `userAgent` (the first
-   `/<version>` token; `unknown` when absent or unparseable) and recorded on the session for
-   audit. It is never compared with a constant and never refuses the run.
+   `/<version>` token; `unknown` when absent or unparseable) and kept on the session. The same
+   version string is copied onto `ProviderExecutionResult.observed_cli_version`, which the
+   invocation receipt retains. The field is omitted from serialization when initialize did not
+   complete. It is never compared with a constant and never refuses the run.
 3. `account/read {refreshToken: false}`: only a `chatgpt` account proceeds. A missing account is
    `AUTHENTICATION`; `apiKey`, `amazonBedrock`, `gcp` or an unrecognized kind is
    `INVALID_REQUEST` with a billing reason. Nothing further is sent.
@@ -237,6 +239,10 @@ pre-turn timeout or cancellation result, and the lock is released.
 
 `ProviderExecutionResult.provider_session_ref` (optional, `ProviderText`, default `None`): the
 Codex thread id once `thread/start` succeeded. See [CONTRACTS.md](CONTRACTS.md).
+
+`ProviderExecutionResult.observed_cli_version` (optional, `ProviderText`, default `None`): the
+version token parsed from `initialize.userAgent` once initialize completed. See
+[CONTRACTS.md](CONTRACTS.md).
 
 ## Limits and open items
 

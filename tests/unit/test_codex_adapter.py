@@ -1985,6 +1985,19 @@ async def test_any_or_unreadable_cli_version_proceeds(rig: Rig, user_agent: str 
     assert result_of(await rig.run()).outcome == "SUCCEEDED"
 
 
+async def test_initialize_user_agent_version_is_retained_on_the_result(rig: Rig) -> None:
+    user_agent = "codex_cli_rs/9.8.7-retain (fixture; not stored)"
+    rig.scenario(user_agent=user_agent, turn=[{"op": "complete", "status": "completed"}])
+    outcome = await rig.run()
+    result = result_of(outcome)
+    assert result.observed_cli_version == "9.8.7-retain"
+    dumped = outcome.model_dump(mode="json")
+    assert dumped["exchange"]["result"]["observed_cli_version"] == "9.8.7-retain"
+    encoded = json.dumps(dumped)
+    assert "codex_cli_rs/9.8.7-retain" not in encoded
+    assert "fixture; not stored" not in encoded
+
+
 def test_identity_constants_are_shared_from_the_identity_module() -> None:
     from agent_harness.providers.codex import identity
 

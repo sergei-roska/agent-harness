@@ -270,15 +270,17 @@ class ProviderExecutionResult(ContractModel):
     error: ProviderError | None = None
     quota: QuotaObservation | None = None
     provider_session_ref: ProviderText | None = None
+    observed_cli_version: ProviderText | None = None
 
     @model_serializer(mode="wrap")
     def serialize_without_absent_session_ref(
         self, handler: SerializerFunctionWrapHandler
     ) -> dict[str, Any]:
-        """Omit an absent provider_session_ref so earlier canonical dumps stay byte-identical."""
+        """Omit absent optional audit fields so earlier canonical dumps stay byte-identical."""
         data: dict[str, Any] = handler(self)
-        if data.get("provider_session_ref") is None:
-            data.pop("provider_session_ref", None)
+        for key in ("provider_session_ref", "observed_cli_version"):
+            if data.get(key) is None:
+                data.pop(key, None)
         return data
 
     @model_validator(mode="after")
