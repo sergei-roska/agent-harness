@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -262,6 +263,117 @@ async def test_received_reviewer_receipt_projects_after_restart_without_dispatch
     )
     assert env.head().task.state == "RUNNING"
     assert env.head().review is None
+    assert len(env.contexts) == 2 and not env.factory_queue
+
+
+async def test_caller_cancellation_after_reviewer_receipt_recovers_without_redispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
+
+    env = make_env(tmp_path, limits=LIMITS, reviewer=True)
+    gate = ProductProcessUseGate("1")
+    env.runner = env.new_runner(process_use_gate=gate, process_use_generation="1")
+    await submit(env)
+    developer(env, 1)
+    reviewer(env, "APPROVE")
+    record_response = env.invocation_store.record_response
+    receipt_committed = asyncio.Event()
+    wait_after_receipt = asyncio.Event()
+
+    def retain_reviewer_response(key: Any, response: Any) -> Any:
+        return record_response(key, response)
+
+    monkeypatch.setattr(env.invocation_store, "record_response", retain_reviewer_response)
+    call = env.runner._call
+
+    async def pause_after_reviewer_receipt(function: Any, /, *args: Any, **kwargs: Any) -> Any:
+        result = await call(function, *args, **kwargs)
+        if (
+            function is retain_reviewer_response
+            and args[1].exchange.request.agent_id == "agent.rev"
+        ):
+            receipt_committed.set()
+            await wait_after_receipt.wait()
+        return result
+
+    monkeypatch.setattr(env.runner, "_call", pause_after_reviewer_receipt)
+    active = asyncio.create_task(env.runner.run(env.key()))
+    await asyncio.wait_for(receipt_committed.wait(), timeout=5)
+
+    bundle_before_cancel = env.bundle()
+    assert step_agents(env) == ["agent.alpha", "agent.rev"]
+    assert [step.state for step in bundle_before_cancel.steps] == ["COMPLETED", "RUNNING"]
+    assert len(bundle_before_cancel.attempts) == 2
+    reviewer_attempt = bundle_before_cancel.attempts[1]
+    retained = env.invocation_store.get_invocation_for_attempt(
+        bundle_before_cancel.run.scope, reviewer_attempt.attempt_id
+    )
+    assert retained is not None and retained.phase == "RECEIVED" and retained.receipt is not None
+    assert env.head().task.state == "RUNNING"
+    assert env.head().review is None
+    assert not any(
+        artifact.artifact_id.startswith("artifact.reviewer_report.")
+        for artifact in bundle_before_cancel.artifacts
+    )
+    assert len(env.contexts) == 2 and not env.factory_queue
+
+    active.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await active
+    wait_after_receipt.set()
+    monkeypatch.setattr(env.invocation_store, "record_response", record_response)
+    drained_lease = await asyncio.wait_for(gate.acquire("1"), timeout=1)
+    gate.release(drained_lease)
+
+    assert (
+        env.invocation_store.get_invocation_for_attempt(
+            bundle_before_cancel.run.scope, reviewer_attempt.attempt_id
+        )
+        == retained
+    )
+    assert env.bundle() == bundle_before_cancel
+    assert env.head().task.state == "RUNNING" and env.head().review is None
+
+    restarted = env.new_runner()
+    assert (await restarted.run(env.key())).status == "WAITING_FOR_APPROVAL"
+    bundle_after = env.bundle()
+    request = decode_document(ReviewRequestDocument, stored(env, "artifact.review_request.1"))
+    report = decode_document(ReviewerReportDocument, stored(env, "artifact.reviewer_report.1"))
+    reviewer_step = bundle_after.steps[1]
+    assert report.verdict == "APPROVE"
+    assert report.result == request.result
+    assert report.reviewer_step_id == reviewer_step.step_id
+    assert report.reviewer_attempt_id == reviewer_attempt.attempt_id
+    assert reviewer_attempt.agent_id == "agent.rev"
+    assert [step.agent_id for step in bundle_after.steps] == ["agent.alpha", "agent.rev"]
+    assert len(bundle_after.attempts) == 2
+    assert not any(
+        artifact.artifact_id.startswith("artifact.handoff.to_developer.")
+        for artifact in bundle_after.artifacts
+    )
+    assert (
+        sum(
+            artifact.artifact_id == "artifact.reviewer_report.1"
+            for artifact in bundle_after.artifacts
+        )
+        == 1
+    )
+    assert env.head().task.state == "WAITING_FOR_APPROVAL"
+    assert env.head().review is None
+    assert (
+        env.invocation_store.get_invocation_for_attempt(
+            bundle_after.run.scope, reviewer_attempt.attempt_id
+        )
+        == retained
+    )
+    assert len(env.contexts) == 2 and not env.factory_queue
+
+    task_after_recovery = env.head()
+    repeated = env.new_runner()
+    assert (await repeated.run(env.key())).status == "WAITING_FOR_APPROVAL"
+    assert env.bundle() == bundle_after
+    assert env.head() == task_after_recovery
     assert len(env.contexts) == 2 and not env.factory_queue
 
     restarted = env.new_runner()
