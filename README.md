@@ -20,6 +20,10 @@ confirmed host reboot and accept a remounted user runtime directory. Same-boot o
 runtime directory device changes remain refusals. Offline recovery and journal checks cover this
 change; they do not establish complete live isolation or M2 acceptance.
 
+Codex invocation receipts can retain the CLI version observed during initialization. This is audit
+text, not a version pin or spending authorization; receipts without it keep their previous format.
+See [the adapter contract](docs/CODEX_ADAPTER.md#contract-addition).
+
 The protected `GET /api/v1/product/projects` route now lists only the existing Product Runtime's
 bound Project IDs, names and current revisions. It does not provision resources or start Runtime;
 the UI can now read Product Projects, paged Tasks and exact Task details. Use `/ui/?mode=product`
