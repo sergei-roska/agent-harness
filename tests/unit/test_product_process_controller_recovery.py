@@ -3733,6 +3733,8 @@ def test_installed_wheel_product_owner_switches_codex_profiles_after_quota_check
         (False, "profile-drift"),
         (False, "wait-index-lost"),
         (False, "quota-observation-error"),
+        (False, "quota-observation-unknown"),
+        (False, "future-reset-hint"),
     ),
     ids=(
         "same-generation",
@@ -3742,6 +3744,8 @@ def test_installed_wheel_product_owner_switches_codex_profiles_after_quota_check
         "profile-drift",
         "wait-index-lost",
         "quota-observation-error",
+        "quota-observation-unknown",
+        "future-reset-hint",
     ),
 )
 def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_dispatch(
@@ -3754,6 +3758,8 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
         "profile-drift",
         "wait-index-lost",
         "quota-observation-error",
+        "quota-observation-unknown",
+        "future-reset-hint",
     ],
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
@@ -4019,15 +4025,24 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
                 ),
                 expected_settings_revision=current_profile.settings_revision,
             )
-        elif wait_intervention == "quota-observation-error":
-            observation_error = profile_home / ".agent-harness-offline-quota-error"
+        elif wait_intervention in {
+            "quota-observation-error",
+            "quota-observation-unknown",
+        }:
+            observation_marker = profile_home / (
+                ".agent-harness-offline-quota-error"
+                if wait_intervention == "quota-observation-error"
+                else ".agent-harness-offline-quota-unknown"
+            )
             descriptor = os.open(
-                observation_error,
+                observation_marker,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
                 0o600,
             )
             with os.fdopen(descriptor, "wb") as stream:
-                stream.write(b"error\n")
+                stream.write(
+                    b"error\n" if wait_intervention == "quota-observation-error" else b"unknown\n"
+                )
                 stream.flush()
                 os.fsync(stream.fileno())
         elif wait_intervention in {"none", "wait-index-lost"}:
@@ -4046,7 +4061,11 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
             "profile-drift",
         }
         process_uses_before_due = None
-        if candidate_changed or wait_intervention == "quota-observation-error":
+        if candidate_changed or wait_intervention in {
+            "quota-observation-error",
+            "quota-observation-unknown",
+            "future-reset-hint",
+        }:
             process_uses_before_due = resources.invocations.list_process_uses(
                 RUNTIME, stop_generation, limit=16
             )
@@ -4059,18 +4078,26 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
             waits.remove(project_id, task_key.task_id)
             assert waits.get(project_id, task_key.task_id) is None
         else:
+            reset_hint = (
+                datetime.now(UTC) + timedelta(hours=1)
+                if wait_intervention == "future-reset-hint"
+                else wait.reset_hint
+            )
             waits.record(
                 QuotaWait(
                     project_id=project_id,
                     task_id=task_key.task_id,
-                    reset_hint=wait.reset_hint,
+                    reset_hint=reset_hint,
                     next_check_at=datetime.now(UTC) - timedelta(seconds=1),
                     observed_at=wait.observed_at,
                     unknown_count=wait.unknown_count,
                 )
             )
 
-        if wait_intervention == "quota-observation-error":
+        if wait_intervention in {
+            "quota-observation-error",
+            "quota-observation-unknown",
+        }:
             assert process_uses_before_due is not None
             retries = QuotaObservationRetryRegistry(
                 resources.paths.runner_quota_observation_retries
@@ -4093,7 +4120,7 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
             assert after is not None
             assert after.bundle.steps == () and after.bundle.attempts == ()
             assert resources.invocations.get_invocation_for_attempt(scope, "attempt.1.1") is None
-            assert observation_error.exists()
+            assert observation_marker.exists()
             assert not observed.exists()
             assert not release.exists()
             process_uses_after_error = resources.invocations.list_process_uses(
@@ -4107,6 +4134,59 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
             new_records = tuple(
                 record
                 for record in process_uses_after_error.records
+                if record.intent.process_use_id not in previous_ids
+            )
+            assert len(new_records) == 1
+            quota_intent = json.loads(new_records[0].intent.intent_payload)
+            assert quota_intent["purpose"] == "QUOTA_OBSERVATION"
+            due_page = asyncio.run(runner.due_quota_waits(datetime.now(UTC)))
+            assert due_page.task_keys == ()
+
+            stopped = controller.stop(
+                _runtime_command("command.installed-quota-wait.stop", "STOP", stop_generation)
+            )
+            assert stopped.wait_status == "RESOLVED"
+            assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+            assert stopped.child_exit_code == 0
+            assert stopped.inspection.lock_status == "AVAILABLE"
+            return
+
+        if wait_intervention == "future-reset-hint":
+            assert process_uses_before_due is not None
+            deadline = time.monotonic() + 30
+            refreshed_wait = None
+            while time.monotonic() < deadline:
+                refreshed_wait = waits.get(project_id, task_key.task_id)
+                if (
+                    refreshed_wait is not None
+                    and refreshed_wait.reset_hint is None
+                    and refreshed_wait.next_check_at > datetime.now(UTC)
+                    and refreshed_wait.unknown_count > wait.unknown_count
+                ):
+                    break
+                time.sleep(0.05)
+            else:
+                pytest.fail("the owner did not replace a stale reset hint after fresh exhaustion")
+            assert refreshed_wait is not None and refreshed_wait.reset_hint is None
+            still_waiting = resources.tasks.get_task(task_key)
+            assert still_waiting is not None and still_waiting.task.state == "WAITING_FOR_QUOTA"
+            after = resources.execution.get_run_bundle(scope)
+            assert after is not None
+            assert after.bundle.steps == () and after.bundle.attempts == ()
+            assert resources.invocations.get_invocation_for_attempt(scope, "attempt.1.1") is None
+            assert not observed.exists()
+            assert not release.exists()
+            process_uses_after_hint = resources.invocations.list_process_uses(
+                RUNTIME, stop_generation, limit=16
+            )
+            assert process_uses_after_hint.next_cursor is None
+            assert len(process_uses_after_hint.records) == len(process_uses_before_due.records) + 1
+            previous_ids = {
+                record.intent.process_use_id for record in process_uses_before_due.records
+            }
+            new_records = tuple(
+                record
+                for record in process_uses_after_hint.records
                 if record.intent.process_use_id not in previous_ids
             )
             assert len(new_records) == 1

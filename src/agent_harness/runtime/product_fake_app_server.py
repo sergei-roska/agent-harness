@@ -22,6 +22,7 @@ _CANCEL_INTERRUPT_FILE = ".agent-harness-offline-cancel-interrupted"
 _QUOTA_WAIT_RELEASE_FILE = ".agent-harness-offline-quota-released"
 _QUOTA_WAIT_OBSERVED_FILE = ".agent-harness-offline-quota-observed"
 _QUOTA_WAIT_ERROR_FILE = ".agent-harness-offline-quota-error"
+_QUOTA_WAIT_UNKNOWN_FILE = ".agent-harness-offline-quota-unknown"
 _CHECKPOINT_RESTART_GATE_FILE = ".agent-harness-offline-checkpoint-restart-gate"
 _CHECKPOINT_RESTART_RELEASE_FILE = ".agent-harness-offline-checkpoint-restart-release"
 _TURN_START_RECEIVED_FILE = ".agent-harness-offline-turn-start-received"
@@ -337,10 +338,13 @@ def _handle(request: dict[str, Any]) -> None:
             return
         if _CHECKPOINT_RESTART_TEST and _profile_id() == "profile.codex.secondary":
             _hold_secondary_quota_observation()
-        exhausted = _QUOTA_WAIT_TEST and not _read_profile_marker(
-            _QUOTA_WAIT_RELEASE_FILE, b"released\n"
+        unknown = _QUOTA_WAIT_TEST and _read_profile_marker(_QUOTA_WAIT_UNKNOWN_FILE, b"unknown\n")
+        exhausted = (
+            _QUOTA_WAIT_TEST
+            and not unknown
+            and not _read_profile_marker(_QUOTA_WAIT_RELEASE_FILE, b"released\n")
         )
-        if _QUOTA_WAIT_TEST and not exhausted:
+        if _QUOTA_WAIT_TEST and not exhausted and not unknown:
             _ensure_quota_wait_observed_marker()
         _respond(
             request_id,
@@ -360,7 +364,7 @@ def _handle(request: dict[str, Any]) -> None:
                     "rateLimitReachedType": "rate_limit_reached" if exhausted else None,
                     "spendControlReached": False,
                 },
-                "ordinaryUsageAllowed": not exhausted,
+                "ordinaryUsageAllowed": None if unknown else not exhausted,
                 "accountId": (
                     f"offline-{_profile_id()}"
                     if _PROFILE_SWITCH_TEST or _QUOTA_WAIT_TEST
