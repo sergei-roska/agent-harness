@@ -138,6 +138,12 @@ below are proposed requirements unless specifically labeled unverified.
 
 ## Current upstream documentation check
 
+Pinned implementation research for Codex device authentication is recorded in
+[CODEX_DEVICE_AUTH_0.172.0.md](research/CODEX_DEVICE_AUTH_0.172.0.md). It is a
+static review of official tag `rust-v0.172.0` at commit
+`3d86e43b075adeba2193ec5c22ac92f55afd82e6`; it provides no live-authentication
+evidence and does not close M2-S1.
+
 Checked 2026-11-09 against the official [Codex authentication documentation](https://developers.openai.com/codex/auth).
 It documents `file` storage in `auth.json` under `CODEX_HOME`, as well as `keyring`, `auto`, and
 `ephemeral` alternatives. The Harness profile generator explicitly selects `file`; `auto` is not
