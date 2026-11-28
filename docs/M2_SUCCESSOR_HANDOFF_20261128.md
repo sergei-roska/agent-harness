@@ -6,23 +6,31 @@ The active Blackboard run is `agent-harness-m2-u3-reconciliation-20261128`, coor
 
 ## Repository state
 
-- Integration baseline: `develop` at `a59652f5e7f4aba5b64a86eff168a4842e2a3909`.
-- The current handoff note is on `docs/m2-successor-handoff-20261128` in `/tmp/agent-harness-successor-handoff-20261128`.
+- Integration baseline: `develop` at `b46ce3ab9505f02155fb6850dbffa82a6f818c2c`.
+- Recent accepted test commits: `c5bc49e` (W2 receipt projection) and `683397b` (P3 partial-proof restart), integrated at `b46ce3a`.
 - Preserve the pre-existing root-worktree changes: `AGENTS.md`, `README.md`, `docs/LOCAL_OPERATOR.md`, `docs/M2_DELIVERY_PLAN.md`, `docs/MASTER_PLAN.md`, and untracked `.worktrees/`.
 - Do not reset, clean, or remove existing worktrees. Do not push, write to remotes, change `main`, or rewrite history.
 
-## Accepted evidence
+## Accepted offline evidence
 
-- `ac14c509`: fake-role regression confirms revoking Reviewer approval after a durable pending handoff prevents a new unauthorized Reviewer Attempt or a cross-Role substitute.
-- `5d2fe9d`: cancellation after a lost W2 handoff acknowledgement repairs exact missing Task validation references before terminal projection; four focused cancellation cases passed.
-- `025d33f`: installed-wheel fake-owner P3 regression gates unrelated Task dispatch until the full recovery scan completes. The parked UNKNOWN Task is not replayed; the unrelated Task runs once; repeated recovery adds no facts; STOP drains cleanly. The focused and adjacent selector checks passed.
-- These are offline fake-provider results. They do not close full P3 acceptance or M2.
+- `ac14c509`: revoking Reviewer approval after a durable handoff prevents unauthorized Reviewer dispatch or a cross-Role substitute.
+- `5d2fe9d`: cancellation after lost W2 handoff acknowledgement repairs exact missing Task validation references before closure; four focused cases passed.
+- `025d33f`: installed-wheel P3 scan gate delays unrelated Task dispatch until recovery completes; repeated recovery adds no facts.
+- `c5bc49e`: a real Reviewer `RECEIVED` receipt survives interruption before Attempt/Step projection. Runner re-entry reuses it, publishes one correctly bound report, makes no second Reviewer invocation or rework handoff, and leaves the Task `WAITING_FOR_APPROVAL` without a user decision. The focused W2 file passed 15 tests.
+- `683397b`: installed-wheel fake-owner recovery exits after a committed Task A proof, retries the same START, retains exactly one proof, holds Task B without execution facts until recovery proceeds, reconciles Task B once, and adds no facts on a later restart. The focused selector passed in 80.87 seconds.
+- These results are offline fake-provider/disposable-state evidence. They do not close full P3, W2, or M2 acceptance.
 
-## Current live queue and boundaries
+## Completed audits and next offline candidates
 
-The latest read-only Product queue snapshot was observed at `2026-11-28T13:57:54Z` and was non-atomic across the stores: 52 Tasks (33 COMPLETED, 10 WAITING_FOR_APPROVAL, 6 FAILED, 3 CANCELLED), all submissions RECONCILED, and zero queued or unreconciled submissions. No genuine runnable Product Task was available. Do not decide or duplicate the 10 user-owned approval reviews.
+- `m2-p3-next-gap-after-partial-proof-20261128` is accepted. It found that installed-wheel tests do not combine STOP with a paused multi-Task recovery scan after partial proof work. Existing page-failure coverage fences recovery; the accepted partial-proof restart test retries after failure; another test reaches STOP after recovery completes. Candidate follow-up: pause page 2 after the first proof, request STOP, release the scan, and verify recovery ordering, durable facts, no unrelated dispatch before recovery settles, and clean STOP drain.
+- `m2-w2-next-gap-after-received-projection-20261128` is accepted. It found no test for STOP/caller cancellation after a Reviewer response is durably `RECEIVED` but before Attempt/Step/report projection. The receipt replay test covers lost acknowledgement and fresh-runner recovery; the existing cancellation test starts after a `REJECT` report and pending Developer handoff. Candidate follow-up: exercise cancellation at the persisted receipt boundary with fake Roles and disposable stores, verify admitted-work drain and recoverable projection, and prove re-entry does not duplicate Reviewer or Developer dispatch. Claim owner STOP integration only if the test crosses that actual boundary.
+- Both are offline implementation candidates, not active assignments. No worker remains active. Full P3/W2 acceptance and user-owned M2 gates remain open.
 
-No further quota refresh, provider turn, forced quota signal, paid use, login, account mutation, or remote revocation is authorized by the current scope. Resume task-dependent live checks only when a genuine user-originated runnable PRODUCT Task exists and current eligibility and limits permit it. Do not create calibration or evaluation Tasks. Frozen-candidate review and final M2 acceptance belong to the user.
+## Current live state and boundaries
+
+Read-only `product-runtime-inspect` at `2026-11-28T14:40:38Z` showed the pre-existing Product owner at generation 35, state `RUNNING`, process identity `MATCH`, and lock `CONTENDED`. A subsequent read-only Product API Task listing returned 52 Tasks: 33 COMPLETED, 10 WAITING_FOR_APPROVAL, 6 FAILED, and 3 CANCELLED. No runnable Task was present. The earlier separate Task/submission snapshot at `13:57:54Z` showed all 52 submissions RECONCILED and none queued; these store observations are non-atomic.
+
+No further quota refresh, provider turn, forced quota signal, paid use, login, account mutation, or remote revocation is authorized by the current scope. Resume task-dependent live checks only when a genuine user-originated runnable PRODUCT Task exists and current eligibility and limits permit it. Do not create calibration or evaluation Tasks or decide the 10 user-owned approval reviews. Frozen-candidate review and final M2 acceptance belong to the user.
 
 ## Open M2 gates
 
@@ -36,8 +44,6 @@ No further quota refresh, provider turn, forced quota signal, paid use, login, a
 - M2-10: full account lifecycle; remote session revocation is unsupported.
 - M2-05: frozen-candidate review; M2-06: final user acceptance.
 
-## Next safe task
+## Blackboard and continuation
 
-The next distinct W2 gap is durable Reviewer `RECEIVED` receipt recovery before Attempt/Step projection. In `tests/unit/test_reviewer_workflow_runner.py`, persist a real Reviewer response, interrupt before `_finish_attempt`, then restart over the same stores with no queued fake adapters. Verify the same receipt is reused, exactly one correctly bound report exists, there is no new Reviewer invocation or rework handoff, the Task remains `WAITING_FOR_APPROVAL` without a user decision, and repeated entry is idempotent. Use fake Roles and disposable stores only. Blackboard task: `m2-w2-received-receipt-projection-test-20261128` (planned, unassigned).
-
-The P3 next-gap audit `m2-p3-next-gap-after-multitask-20261128` is also planned and unassigned. No agents remain active; no new assignments were made for this handoff.
+Both accepted audits and their evidence are recorded in the active Blackboard run. The last recorded read-only Product queue observation found no genuine runnable Task; do not infer that approval-waiting Tasks are authorized work. The offline follow-ups above are not yet assigned. The successor should first refresh current repository and queue observations, then continue from one or both accepted audit findings if they remain in scope. Keep live provider actions closed unless an eligible genuine Task and applicable authorization are present.
