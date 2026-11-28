@@ -1,6 +1,6 @@
 """Fixed stdio AppServer fixture for the private offline Product composition.
 
-Exact test-only wrapper modes exercise active cancellation and quota profile switching.
+Exact test-only wrapper modes exercise active cancellation, quota waits, and profile switching.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ _CANCEL_READY_FILE = ".agent-harness-offline-cancel-ready"
 _CANCEL_INTERRUPT_FILE = ".agent-harness-offline-cancel-interrupted"
 _QUOTA_WAIT_RELEASE_FILE = ".agent-harness-offline-quota-released"
 _QUOTA_WAIT_OBSERVED_FILE = ".agent-harness-offline-quota-observed"
+_QUOTA_WAIT_ERROR_FILE = ".agent-harness-offline-quota-error"
 _CHECKPOINT_RESTART_GATE_FILE = ".agent-harness-offline-checkpoint-restart-gate"
 _CHECKPOINT_RESTART_RELEASE_FILE = ".agent-harness-offline-checkpoint-restart-release"
 _TURN_START_RECEIVED_FILE = ".agent-harness-offline-turn-start-received"
@@ -326,6 +327,14 @@ def _handle(request: dict[str, Any]) -> None:
             },
         )
     elif method == "account/rateLimits/read":
+        if _QUOTA_WAIT_TEST and _read_profile_marker(_QUOTA_WAIT_ERROR_FILE, b"error\n"):
+            _emit(
+                {
+                    "id": request_id,
+                    "error": {"code": -32001, "message": "offline quota observation error"},
+                }
+            )
+            return
         if _CHECKPOINT_RESTART_TEST and _profile_id() == "profile.codex.secondary":
             _hold_secondary_quota_observation()
         exhausted = _QUOTA_WAIT_TEST and not _read_profile_marker(
