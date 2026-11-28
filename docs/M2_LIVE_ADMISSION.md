@@ -82,6 +82,31 @@ Paid-use scope remains user-owned and is not authorized. Exact CLI candidates,
 current source behavior, and evidence status are technical findings. Developer and
 Reviewer/Tester activation and prior live Task use are recorded elsewhere.
 
+## Current live workflow evidence (M2-W2, 2026-11-28)
+
+A read-only inspection of Product Task, Run, invocation, and review metadata found
+two additional live Codex workflow runs. Each Run has six Steps in
+`Developer -> Reviewer -> Developer -> Reviewer -> Developer -> Reviewer` order,
+three `REJECT` reports, and two `TO_DEVELOPER` handoffs. Each Step has a matching
+Codex invocation record with phase `RECEIVED`, a retained receipt, and a receipt
+digest. The current Product owner metadata captured in this audit separately reports
+`CODEX_PROCESS_BOUND_V1`.
+Artifact text and receipt bodies were not read.
+
+- `task.submission.7af2ace607fa48b9b2a505d183696b37`, Run `run.1`, snapshot
+  `snapshot.agent-harness-9`, Task revision 21, Run revision 36: `COMPLETED` with a
+  stored user-review decision `APPROVED` after the three Reviewer rejections.
+- `task.submission.45ce42a77824428c94357e3771050979`, Run `run.1`, snapshot
+  `snapshot.agent-harness-10`, Task revision 17, Run revision 34:
+  `WAITING_FOR_APPROVAL` after the same three-round exhaustion boundary, with no
+  stored user-review decision.
+
+This demonstrates the bounded three-round live workflow, two rework returns, and
+the user-review boundary after exhaustion. It strengthens M2-W2 live evidence but
+does not establish every W2 failure case or close M2. Live provider cancellation,
+automatic recovery and quota-wait continuation, profile switching, and full
+isolation remain open. No new Task or provider call was made during this audit.
+
 ## Source map
 
 - [Codex ProductRunner composition](CODEX_RUNNER.md): pinned inputs, composition and current live gaps.
