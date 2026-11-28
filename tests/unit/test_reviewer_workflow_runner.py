@@ -412,3 +412,54 @@ async def test_partial_reviewer_report_recovers_task_reference_after_restart(
         assert artifact_ids.count(artifact_id) == 1
         assert task_ids.count(artifact_id) == 1
     assert env.head().review is None
+
+
+async def test_revoked_reviewer_cannot_dispatch_pending_handoff_after_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    env = make_env(tmp_path, limits=LIMITS, reviewer=True)
+    handoff = await lost_ack_handoff(env, monkeypatch)
+    report_id = "artifact.review_request.1"
+    handoff_id = "artifact.handoff.to_reviewer.1"
+    before = env.bundle()
+    assert before.steps[-1].step_id == handoff.target_step_id
+    assert before.steps[-1].state == "PENDING"
+    assert len(before.attempts) == 1
+    assert [context.agent.agent_id for context in env.contexts] == ["agent.alpha"]
+    assert stored(env, report_id)
+    original_handoff = stored(env, handoff_id)
+    original_attempt = before.attempts[0]
+    original_invocation = env.invocation_store.get_invocation_for_attempt(
+        before.run.scope, original_attempt.attempt_id
+    )
+    assert original_invocation is not None
+    observation_calls = list(env.observer.calls)
+
+    env.catalog.revoke_role_approval(
+        "role.reviewer_tester", 1, actor="user.owner", at=datetime.now(UTC), expected_events=1
+    )
+    restarted = env.new_runner()
+    assert restarted is not env.runner
+    outcome = await restarted.run(env.key())
+
+    assert outcome.status == "WAITING_FOR_QUOTA"
+    assert env.head().task.state == "WAITING_FOR_QUOTA"
+    after = env.bundle()
+    assert after.steps == before.steps
+    assert after.attempts == before.attempts
+    assert [context.agent.agent_id for context in env.contexts] == ["agent.alpha"]
+    assert env.observer.calls == observation_calls
+    assert env.invocation_store.get_invocation_for_attempt(after.run.scope, "attempt.2.1") is None
+    assert (
+        env.invocation_store.get_invocation_for_attempt(
+            after.run.scope, original_attempt.attempt_id
+        )
+        == original_invocation
+    )
+    assert stored(env, handoff_id) == original_handoff
+    assert sum(item.artifact_id == handoff_id for item in after.artifacts) == 1
+    assert (
+        sum(ref.artifact_id == handoff_id for ref in env.head().task.validation_artifact_refs) == 1
+    )
