@@ -1834,3 +1834,15 @@ def test_codex_profile_quota_origin_labels_keep_runner_observations_distinct() -
     assert "CHECK_LOGIN: 'Check login read-only snapshot'" in script
     assert "RUNNER_OBSERVATION: 'Runner observation" in script
     assert "profileQuotaOriginLabels[quota.origin] || 'Stored observation'" in script
+
+
+def test_product_attempt_reconciliation_control_requires_reason_and_confirmation() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+    assert "detail.task.state === 'RECOVERING' && attempt.outcome === 'UNKNOWN'" in script
+    assert "if (attempt.attempt_id)" in script
+    assert "if (!reason.control.value.trim())" in script
+    assert "window.confirm('Record this UNKNOWN Attempt as FAILED?" in script
+    assert "'/attempts/' + encodeURIComponent(attempt.attempt_id) + '/reconcile'" in script
+    assert "result.effects !== 'UNKNOWN'" in script
+    assert "Refresh Task details before another decision." in script

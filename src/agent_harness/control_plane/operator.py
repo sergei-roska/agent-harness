@@ -138,6 +138,7 @@ class _RuntimeCommandRequest(ContractModel):
 class _ProductAttemptReconcileRequest(ContractModel):
     project_id: OpaqueId
     task_id: OpaqueId
+    run_id: OpaqueId
     attempt_id: OpaqueId
     reason: ReconciliationReason
 
@@ -874,6 +875,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.runtime_id,
                 request.project_id,
                 request.task_id,
+                request.run_id,
                 request.attempt_id,
                 request.reason,
             )

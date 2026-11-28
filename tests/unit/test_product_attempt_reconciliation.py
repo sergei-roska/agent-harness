@@ -7,10 +7,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 from product_runner_support import ROLE, make_env, submit
 
 from agent_harness.contracts.execution import RunScope
 from agent_harness.control_plane import operator
+from agent_harness.control_plane.app import create_app
+from agent_harness.control_plane.product_api import ProductTaskSubmissionService
 from agent_harness.core.product_projection import ProductProjection
 from agent_harness.core.product_runner import ProductRunner
 from agent_harness.runtime import product_attempt_reconciliation as reconciliation
@@ -178,16 +181,48 @@ def test_process_bound_unknown_attempt_reconciles_through_fake_systemd_and_real_
         reconciliation, "observe_process", lambda _identity: SimpleNamespace(status="ABSENT")
     )
 
-    projection = reconciliation.reconcile_product_attempt(
-        env.state_root,
-        "runtime.one",
-        env.key().project_id,
-        env.key().task_id,
-        attempt.attempt_id,
-        "I reviewed the unknown effect and choose to record it.",
+    service = ProductTaskSubmissionService(
+        resources,
+        snapshot_selector=SimpleNamespace(select_snapshot=lambda *_args: None),
+        attempt_reconciler=lambda project, task, run, selected, reason: (
+            reconciliation.reconcile_product_attempt(
+                env.state_root, "runtime.one", project, task, run, selected, reason
+            )
+        ),
     )
-
-    assert projection.status == "RECONCILED"
+    app = create_app(None, port=8766, product_task_submission_service=service)
+    path = (
+        f"/api/v1/product/projects/{env.key().project_id}/tasks/{env.key().task_id}"
+        f"/attempts/{attempt.attempt_id}/reconcile"
+    )
+    with TestClient(
+        app, base_url="http://127.0.0.1:8766", headers={"X-Agent-Harness": "1"}
+    ) as client:
+        monkeypatch.setattr(
+            reconciliation, "observe_process", lambda _identity: SimpleNamespace(status="PRESENT")
+        )
+        refused = client.post(
+            path, json={"run_id": env.bundle().run.scope.run_id, "reason": "Reviewed"}
+        )
+        assert refused.status_code == 409
+        assert env.bundle().attempts[0].outcome == "UNKNOWN"
+        monkeypatch.setattr(
+            reconciliation, "observe_process", lambda _identity: SimpleNamespace(status="ABSENT")
+        )
+        response = client.post(
+            path,
+            json={
+                "run_id": env.bundle().run.scope.run_id,
+                "reason": "I reviewed the unknown effect and choose to record it.",
+            },
+        )
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {
+        "attempt_id": attempt.attempt_id,
+        "outcome": "FAILED",
+        "effects": "UNKNOWN",
+    }
     updated = env.bundle()
     assert updated.attempts[0].outcome == "FAILED"
     assert updated.attempts[0].reconciliation is not None
@@ -301,8 +336,21 @@ def test_stopped_fake_owner_reconciliation_is_user_decision_without_run(
         lambda _identity: SimpleNamespace(status="ABSENT"),
     )
 
+    # This Attempt ID could also be present in the currently retained Run.
+    with pytest.raises(reconciliation.ProductAttemptReconciliationError):
+        reconciliation.reconcile_product_attempt(
+            root, "runtime.one", "project.one", "task.one", "run.other", "attempt.one", "Reviewed"
+        )
+    assert calls == []
+
     result = reconciliation.reconcile_product_attempt(
-        root, "runtime.one", "project.one", "task.one", "attempt.one", "User chose to park"
+        root,
+        "runtime.one",
+        "project.one",
+        "task.one",
+        "run.one",
+        "attempt.one",
+        "User chose to park",
     )
 
     assert result == projection
@@ -330,12 +378,22 @@ def test_reconcile_operator_parses_exact_user_request(
             {
                 "project_id": "project.one",
                 "task_id": "task.one",
+                "run_id": "run.one",
                 "attempt_id": "attempt.one",
                 "reason": "I have reviewed the unknown effect and choose to record it.",
             }
         ),
         encoding="utf-8",
     )
+    with pytest.raises(ValueError):
+        operator._ProductAttemptReconcileRequest.model_validate(
+            {
+                "project_id": "project.one",
+                "task_id": "task.one",
+                "attempt_id": "attempt.one",
+                "reason": "Reviewed",
+            }
+        )
     captured: list[tuple[object, ...]] = []
 
     def fake_reconcile(*args: object) -> object:
@@ -364,6 +422,7 @@ def test_reconcile_operator_parses_exact_user_request(
             "runtime.one",
             "project.one",
             "task.one",
+            "run.one",
             "attempt.one",
             "I have reviewed the unknown effect and choose to record it.",
         )
@@ -484,7 +543,7 @@ def test_process_bound_reconciliation_constructs_runner_with_generation_lease(
     monkeypatch.setattr(ProductRunner, "_reconcile_attempt_locked", reconcile_locked)
 
     result = reconciliation.reconcile_product_attempt(
-        root, "runtime.one", "project.one", "task.one", "attempt.one", "reviewed choice"
+        root, "runtime.one", "project.one", "task.one", "run.one", "attempt.one", "reviewed choice"
     )
 
     assert result == projection

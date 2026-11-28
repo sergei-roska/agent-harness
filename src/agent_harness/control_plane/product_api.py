@@ -48,6 +48,7 @@ from agent_harness.contracts.execution import (
     ArtifactReference,
     AttemptRecord,
     GitCommitId,
+    ReconciliationReason,
     RunScope,
     Sha256Digest,
 )
@@ -348,6 +349,15 @@ class ProductCodexProfileCreateBody(BaseModel):
     display_name: StrictStr
 
 
+class ProductAttemptReconcileBody(BaseModel):
+    """Explicit user reason; scope is supplied only by the route."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: OpaqueId
+    reason: ReconciliationReason
+
+
 class ProductTaskResumeBody(BaseModel):
     """Caller identity for one explicit resume request; Task scope comes from the route."""
 
@@ -479,6 +489,7 @@ class ProductTaskSubmissionService:
         runtime_controller_factory: ProductRuntimeControllerFactory | None = None,
         codex_verifier_factory: VerifierFactory | None = None,
         codex_login_port: CodexLoginPort | None = None,
+        attempt_reconciler: Callable[[str, str, str, str, str], Any] | None = None,
     ) -> None:
         if not callable(getattr(resources, "validate", None)):
             raise ValueError("existing Product Runtime resources are required")
@@ -495,6 +506,7 @@ class ProductTaskSubmissionService:
                 _ID.validate_python(expected_runtime_id, strict=True)
             except (ValidationError, TypeError, ValueError) as error:
                 raise ValueError("Product Runtime identity is invalid") from error
+        self._attempt_reconciler = attempt_reconciler
         self._resources = resources
         self._snapshot_selector = snapshot_selector
         self._runtime_head_reader = runtime_head_reader
@@ -1048,6 +1060,61 @@ class ProductTaskSubmissionService:
             raise
         except Exception as error:
             raise _detail_unavailable() from error
+
+    def reconcile_attempt(
+        self, project_id: str, task_id: str, attempt_id: str, body: ProductAttemptReconcileBody
+    ) -> dict[str, str]:
+        """Reconcile only an UNKNOWN Attempt displayed in this current Task Run."""
+        try:
+            valid_attempt_id = _ID.validate_python(attempt_id, strict=True)
+        except (ValidationError, TypeError, ValueError) as error:
+            raise ProductTaskApiError(
+                422, "invalid_request", "the Attempt identifier is invalid"
+            ) from error
+        if self._attempt_reconciler is None:
+            raise ProductTaskApiError(
+                503, "reconciliation_unavailable", "Attempt reconciliation is unavailable"
+            )
+        detail = self.get_task(project_id, task_id)
+        progress = detail.get("current_run_progress") or {}
+        attempts = [
+            attempt
+            for step in progress.get("steps", [])
+            for attempt in step["attempts"]
+            if attempt["attempt_id"] == valid_attempt_id and attempt["outcome"] == "UNKNOWN"
+        ]
+        if (
+            detail["task"]["state"] != "RECOVERING"
+            or detail["current_run"] is None
+            or detail["current_run"]["run_id"] != body.run_id
+            or len(attempts) != 1
+        ):
+            raise ProductTaskApiError(
+                409,
+                "reconciliation_ineligible",
+                "the current Task does not show this UNKNOWN Attempt",
+            )
+        try:
+            result = self._attempt_reconciler(
+                project_id, task_id, body.run_id, valid_attempt_id, body.reason
+            )
+            if (
+                result.scope.project_id != project_id
+                or result.scope.task_id != task_id
+                or result.scope.run_id != detail["current_run"]["run_id"]
+                or result.attempt_id != valid_attempt_id
+                or result.status != "RECONCILED"
+                or result.attempt_outcome != "FAILED"
+            ):
+                raise ValueError("unexpected reconciliation result")
+        except Exception as error:
+            raise ProductTaskApiError(
+                409,
+                "reconciliation_refused",
+                "Attempt reconciliation was refused or its outcome is unresolved. "
+                "Refresh Task details before another decision.",
+            ) from error
+        return {"attempt_id": valid_attempt_id, "outcome": "FAILED", "effects": "UNKNOWN"}
 
     def resume_task(
         self, project_id: str, task_id: str, body: ProductTaskResumeBody
@@ -1605,11 +1672,32 @@ def open_existing_product_task_submission_service(
                 state_root, runtime_id, execution_basis
             ),
             codex_verifier_factory=_codex_verifier_factory(resources),
+            attempt_reconciler=lambda project, task, run, attempt, reason: (
+                _reconcile_product_attempt(
+                    state_root, runtime_id, project, task, run, attempt, reason
+                )
+            ),
         )
     except Exception as error:
         raise ProductTaskApiCompositionError(
             "existing Product API resources are unavailable or changed"
         ) from error
+
+
+def _reconcile_product_attempt(
+    state_root: Path,
+    runtime_id: str,
+    project_id: str,
+    task_id: str,
+    run_id: str,
+    attempt_id: str,
+    reason: str,
+) -> Any:
+    from agent_harness.runtime.product_attempt_reconciliation import reconcile_product_attempt
+
+    return reconcile_product_attempt(
+        state_root, runtime_id, project_id, task_id, run_id, attempt_id, reason
+    )
 
 
 def _codex_verifier_factory(resources: Any) -> VerifierFactory | None:
@@ -2307,6 +2395,21 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
                 "Content-Disposition": f'attachment; filename="{record.artifact_id}"',
             },
         )
+
+    @router.post("/projects/{project_id}/tasks/{task_id}/attempts/{attempt_id}/reconcile")
+    async def reconcile_product_task_attempt(
+        request: Request, project_id: str, task_id: str, attempt_id: str
+    ) -> JSONResponse:
+        try:
+            body = ProductAttemptReconcileBody.model_validate(await request.json())
+        except Exception as error:
+            raise ProductTaskApiError(
+                422, "invalid_request", "the reconciliation request is invalid"
+            ) from error
+        result = await run_in_threadpool(
+            _service(request).reconcile_attempt, project_id, task_id, attempt_id, body
+        )
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     @router.post(
         "/projects/{project_id}/tasks/{task_id}/review",

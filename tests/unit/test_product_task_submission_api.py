@@ -3641,3 +3641,100 @@ def test_blank_or_control_text_is_rejected(goal: str) -> None:
 
     assert response.status_code == 422
     assert resources.submissions.register_calls == 0
+
+
+def test_attempt_reconciliation_api_validates_exact_scope_and_sanitizes_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, _, _ = make_service()
+    calls: list[tuple[str, str, str, str, str]] = []
+    detail: dict[str, Any] = {
+        "task": {"state": "RECOVERING"},
+        "current_run": {"run_id": "run.one"},
+        "current_run_progress": {
+            "steps": [{"attempts": [{"attempt_id": "attempt.one", "outcome": "UNKNOWN"}]}]
+        },
+    }
+
+    def get_task(project_id: str, task_id: str) -> dict[str, Any]:
+        if (project_id, task_id) != (PROJECT_ID, "task.one"):
+            raise product_api.ProductTaskApiError(404, "not_found", "Task not found")
+        return detail
+
+    def reconcile(project_id: str, task_id: str, run_id: str, attempt_id: str, reason: str) -> Any:
+        calls.append((project_id, task_id, run_id, attempt_id, reason))
+        return SimpleNamespace(
+            scope=SimpleNamespace(project_id=project_id, task_id=task_id, run_id="run.one"),
+            attempt_id=attempt_id,
+            status="RECONCILED",
+            attempt_outcome="FAILED",
+        )
+
+    monkeypatch.setattr(service, "get_task", get_task)
+    monkeypatch.setattr(service, "_attempt_reconciler", reconcile)
+    app = make_app(service)
+    base = f"/api/v1/product/projects/{PROJECT_ID}/tasks/task.one/attempts/"
+    for suffix, body, status in [
+        ("attempt.one/reconcile", {"run_id": "run.one", "reason": "  "}, 422),
+        (
+            "attempt.one/reconcile",
+            {"run_id": "run.one", "reason": "ok", "task_id": "task.two"},
+            422,
+        ),
+        ("attempt.other/reconcile", {"run_id": "run.one", "reason": "ok"}, 409),
+        ("attempt.one/reconcile", {"run_id": "run.other", "reason": "ok"}, 409),
+        ("attempt.one/reconcile", {"reason": "ok"}, 422),
+    ]:
+        response = request(app, "POST", base + suffix, body)
+        assert response.status_code == status
+        assert response.headers["cache-control"] == "no-store"
+    assert not calls
+    detail["task"]["state"] = "RUNNING"
+    assert (
+        request(
+            app,
+            "POST",
+            base + "attempt.one/reconcile",
+            {"run_id": "run.one", "reason": "ok"},
+        ).status_code
+        == 409
+    )
+    detail["task"]["state"] = "RECOVERING"
+    detail["current_run_progress"]["steps"][0]["attempts"][0]["outcome"] = "FAILED"
+    assert (
+        request(
+            app,
+            "POST",
+            base + "attempt.one/reconcile",
+            {"run_id": "run.one", "reason": "ok"},
+        ).status_code
+        == 409
+    )
+    detail["current_run_progress"]["steps"][0]["attempts"][0]["outcome"] = "UNKNOWN"
+    response = request(
+        app,
+        "POST",
+        base + "attempt.one/reconcile",
+        {"run_id": "run.one", "reason": "Reviewed"},
+    )
+    assert response.status_code == 200
+    assert response.json() == {
+        "attempt_id": "attempt.one",
+        "outcome": "FAILED",
+        "effects": "UNKNOWN",
+    }
+    assert calls == [(PROJECT_ID, "task.one", "run.one", "attempt.one", "Reviewed")]
+
+    def refused(*_args: str) -> Any:
+        raise RuntimeError("secret internal detail")
+
+    monkeypatch.setattr(service, "_attempt_reconciler", refused)
+    response = request(
+        app,
+        "POST",
+        base + "attempt.one/reconcile",
+        {"run_id": "run.one", "reason": "Reviewed"},
+    )
+    assert response.status_code == 409
+    assert b"secret internal detail" not in response.content
+    assert response.headers["cache-control"] == "no-store"

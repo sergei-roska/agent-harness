@@ -329,6 +329,7 @@ def reconcile_product_attempt(
     runtime_id: str,
     project_id: str,
     task_id: str,
+    run_id: str,
     attempt_id: str,
     reason: str,
 ) -> ProductProjection:
@@ -382,6 +383,9 @@ def reconcile_product_attempt(
                 or task.task.runner_kind != "PRODUCT"
                 or task.task.state != "RECOVERING"
                 or task.current_run is None
+                or not isinstance(run_id, str)
+                or not run_id.strip()
+                or task.current_run.run_id != run_id
             ):
                 raise ProductAttemptReconciliationError(
                     "the selected Product Task is not awaiting reconciliation"

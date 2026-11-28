@@ -2539,9 +2539,36 @@
             fields.forEach(([label, value]) => attemptFacts.append(el('div', { className: 'fact-row' }, [el('strong', { text: label }), el('span', { text: value })])));
             attemptItem.append(attemptFacts);
             if (detail.task.state === 'RECOVERING' && attempt.outcome === 'UNKNOWN') {
-              attemptItem.append(el('p', { className: 'help', text: attempt.attempt_id ?
-                'This Attempt needs an explicit reconciliation decision. Use its Attempt ID with the stopped-owner operator command.' :
-                'This Attempt needs an explicit reconciliation decision, but its ID is unavailable in this response.' }));
+              attemptItem.append(el('p', { className: 'help', text: 'Reconciliation records FAILED while effects remain UNKNOWN. Stop the Product Runtime first; this does not establish that retrying is safe.' }));
+              if (attempt.attempt_id) {
+                const reason = field('Reason for reconciliation', 'reconcile-' + attempt.attempt_id, '', true, 'Explain your decision.', { maxlength: 1024 });
+                const feedback = el('p', { className: 'help', role: 'status', 'aria-live': 'polite' });
+                const action = button('Reconcile Attempt', async () => {
+                  if (!reason.control.value.trim()) { feedback.textContent = 'Enter a reason before reconciling.'; reason.control.focus(); return; }
+                  if (!productDetailMatchesSelection() || state.productDetail !== detail || state.productDetailInFlight || state.productDetailError) {
+                    feedback.textContent = 'Task details changed. Refresh before deciding.'; return;
+                  }
+                  if (!window.confirm('Record this UNKNOWN Attempt as FAILED? Its effects remain UNKNOWN. The Task stays in recovery.')) return;
+                  action.disabled = true;
+                  feedback.textContent = 'Recording decision...';
+                  try {
+                    const result = await api('/product/projects/' + encodeURIComponent(detail.task.project_id) +
+                      '/tasks/' + encodeURIComponent(detail.task.task_id) + '/attempts/' + encodeURIComponent(attempt.attempt_id) + '/reconcile',
+                    { method: 'POST', body: { run_id: detail.current_run.run_id, reason: reason.control.value } });
+                    if (!result || result.attempt_id !== attempt.attempt_id || result.outcome !== 'FAILED' || result.effects !== 'UNKNOWN') throw new Error('The decision outcome is unresolved. Refresh Task details.');
+                    if (productDetailMatchesSelection() && state.productDetail === detail) {
+                      setNotice('Attempt reconciled as FAILED. Effects remain UNKNOWN; the Task remains in recovery.', 'subtle');
+                      await loadProductTaskDetail();
+                    }
+                  } catch (error) {
+                    feedback.textContent = (error.message || 'The decision outcome is unresolved.') + ' Refresh Task details before another decision.';
+                    action.disabled = true;
+                  }
+                });
+                attemptItem.append(reason.wrapper, action, feedback);
+              } else {
+                attemptItem.append(el('p', { className: 'help', text: 'The Attempt ID is unavailable; reconciliation cannot be requested here.' }));
+              }
             }
             attempts.append(attemptItem);
           });
