@@ -6,9 +6,9 @@ Task, account mutation, paid use, or a model turn. Evidence from the 2026-11-04 
 record is historical and belongs to the earlier adapter/configuration path; it is not
 current live acceptance of the hardened path.
 
-Update 2026-11-28: the matrix below remains a historical snapshot. Later evidence
-does not close S1. The current action-specific M2-S2 authorization and limits are
-recorded under Current boundary.
+Update 2026-11-28, superseded on 2026-11-30: the matrix below remains a historical
+snapshot. Later evidence does not close S1. Current M2 live-test authorization and
+limits are recorded under Current boundary.
 
 ## Evidence matrix
 
@@ -68,6 +68,21 @@ dispatch or model turn occurred. These are timestamped observations, not a promi
 of availability at a later dispatch. Neither check closes the live in-turn guard,
 automatic profile switching, or full live isolation criteria.
 
+Owner authorization update (2026-11-30): the user confirms that live tests needed
+to complete M2 are authorized within ordinary subscription quota and the current
+Product limits. This includes necessary non-turn provider checks and model turns
+for named M2 criteria. Use existing approved PRODUCT Roles and enabled
+Harness-owned profiles, with one live Task at a time. This supersedes the
+verify-only action limit above for M2-scoped testing. Paid use is prohibited:
+no paid API use, purchased credits, top-up, or paid fallback. Do not force quota
+exhaustion. Before each provider boundary, use fresh billing and availability
+observations; stop if billing is METERED or UNKNOWN, credits are reported, ordinary
+quota is unavailable, the pinned binary or profile identity changes, or an
+unexpected write is requested. No calibration or evaluation Tasks are authorized.
+This authorization does not cover unrelated provider work or bypass a product
+isolation gate. Managed UI login remains disabled until configuration containment
+is established through startup and post-auth reload.
+
 Stop before further provider use if the pinned binary or profile binding changes,
 credential verification fails, billing is METERED or UNKNOWN, ordinary use is
 unavailable, credits are reported, or the operation requests an unexpected write.
@@ -78,9 +93,10 @@ objective bounds the total actions to evidence required by the accepted plan. Pa
 use, top-up, manual login, and remote account/session mutation remain outside this
 authorization.
 
-Paid-use scope remains user-owned and is not authorized. Exact CLI candidates,
-current source behavior, and evidence status are technical findings. Developer and
-Reviewer/Tester activation and prior live Task use are recorded elsewhere.
+Paid use is prohibited, including paid API use, purchased credits, top-up, and paid
+fallback. Exact CLI candidates, current source behavior, and evidence status are
+technical findings. Developer and Reviewer/Tester activation and prior live Task
+use are recorded elsewhere.
 
 ## Current live workflow evidence (M2-W2, 2026-11-28)
 

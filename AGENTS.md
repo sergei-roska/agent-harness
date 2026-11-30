@@ -78,6 +78,7 @@
 - Do not print environment dumps, token files, CLI auth stores, or credential-bearing commands. Do not request plaintext credentials in chat.
 - Separate read-only quota observation from a model turn. A handshake/model probe can consume quota and needs its own authorization; never trigger one as an ordinary refresh or timer.
 - Treat reset timestamps and cached quota values as observations with provenance/freshness. A reset time alone does not prove renewed availability.
+- Owner decision 2026-11-30: live checks needed for M2 are authorized within ordinary account/quota and current Product limits. This includes required non-turn checks and model turns, one live Task at a time, using existing approved PRODUCT Roles and profiles for a named M2 criterion. Paid use, purchased credits, top-up, and paid fallback are prohibited. Do not force quota exhaustion; check fresh billing and availability before each provider boundary and stop on METERED/UNKNOWN, reported credits, unavailable ordinary quota, or pinned identity drift. This scope does not authorize unrelated work or bypass product isolation gates.
 
 ## Implementation and verification
 

@@ -4,7 +4,7 @@ A provider-neutral system for running engineering tasks across independently con
 
 ## Current status
 
-Status updated 2026-11-27: owner-authorized live Product Tasks have run through the pinned Codex
+Status updated 2026-11-30: owner-authorized live Product Tasks have run through the pinned Codex
 composition, including Developer and Reviewer/Tester work, review/rework and recovery after a host
 reboot (see [MASTER_PLAN sections 371-377](docs/MASTER_PLAN.md#371-first-live-developer-task-on-the-product-path-2026-11-25)).
 Product UI data and workflows are recorded in [sections 378-385](docs/MASTER_PLAN.md#378-product-dashboard-screen-specifications-2026-11-26).
@@ -12,8 +12,47 @@ These dated results do not establish complete live isolation or final M2 accepta
 open. On 2026-11-27 the owner deferred further UI redesign while prioritizing M2 functionality;
 the existing functional UI remains in use. Connections now exposes local Codex profile removal with
 confirmation and distinct REMOVED/INCOMPLETE feedback; incomplete local cleanup can be retried.
-Remote account/session revocation and paid credit use remain unsupported. See [sections 386-387](docs/MASTER_PLAN.md#386-local-codex-profile-retirement-2026-11-27)
-for cleanup limits and checks. No new live run is claimed by this update.
+Remote account/session revocation remains unsupported. Paid use is prohibited and credit use remains disabled. See [sections 386-387](docs/MASTER_PLAN.md#386-local-codex-profile-retirement-2026-11-27)
+for cleanup limits and checks. The later live recovery observations are recorded in
+[MASTER_PLAN sections 392-396](docs/MASTER_PLAN.md#396-generation-35-opened-on-the-same-live-start-command-2026-11-28).
+They do not establish complete recovery or M2 acceptance.
+
+Offline work on 2026-11-28 added reboot-aware process recovery, exact Attempt IDs in recorded
+execution, Product Runtime START/STOP controls, bounded CLI-version receipt metadata, warning
+notification coverage, pinned device-auth source research, and explicit UNKNOWN Attempt reconciliation
+from Product Task details and the API. That decision requires the displayed Run ID and a reason,
+retains UNKNOWN effects, and leaves the Task in recovery. These changes do not establish live
+isolation, spending enforcement, or M2 acceptance.
+No provider run was made for the reconciliation UI/API change.
+
+Owner decision 2026-11-30 authorizes live checks needed for M2 within ordinary subscription quota
+and current Product limits. Paid use, purchased credits, top-up, and paid fallback are prohibited.
+See the [current live-test boundary](docs/M2_LIVE_ADMISSION.md#current-boundary).
+
+Installed-wheel fake-provider checks now cover distinct-account continuation after fake quota,
+shared-bucket refusal, restriction rechecks during a due wait, fresh quota observation after a lost
+wait index, durable retry after one quota-read error or UNKNOWN response, fresh availability
+checks despite a future reset hint, and due-wait cancellation without new Attempt, invocation or
+process-use records. This is partial M2-R1 evidence only; live profile switching and the broader recovery
+matrix remain open. See [MASTER_PLAN section 408](docs/MASTER_PLAN.md#408-installed-wheel-owner-cancels-a-due-quota-wait-task-2026-11-28).
+
+A separate host-gated installed-wheel fake-owner case completed normal execution and active-turn
+cancellation through real user-systemd scopes using the fake AppServer. This does not establish real
+Codex process containment or full P3 recovery. See [MASTER_PLAN section 409](docs/MASTER_PLAN.md#409-host-gated-installed-wheel-fake-owner-cancels-active-turn-through-real-systemd-scopes-2026-11-28).
+
+A host-gated installed-wheel fake-owner timeout case now retries the same pending START after a
+bounded startup observation, then verifies a 15-second fake AppServer timeout, process termination,
+task-scope disappearance, and clean STOP/restart through user systemd. This is offline fake-provider
+evidence; live Codex containment and complete P3 recovery remain open. See [MASTER_PLAN section 413](docs/MASTER_PLAN.md#413-host-gated-installed-wheel-fake-owner-times-out-an-active-turn-2026-11-30).
+
+Offline Product cleanup now handles an exact-unit stop race by avoiding a signal after a matching
+terminal or absent observation, or by continuing after one uncertain stop only through child-exit
+and the complete two-observation subtree proof. Seven focused offline cases passed; this does not
+establish durable empty-process evidence or complete P3 acceptance. See [MASTER_PLAN section 411](docs/MASTER_PLAN.md#411-active-product-exact-unit-stop-race-recovery-2026-11-30).
+Pinned Codex App Server source review also found that the current packaged path loads managed
+configuration before startup and refreshes configuration after login. Managed UI login remains
+disabled until configuration containment is established through both stages. No login was run; see
+[M2-10 status](docs/M2_DELIVERY_PLAN.md) and [device-auth research](docs/research/CODEX_DEVICE_AUTH_0.172.0.md).
 
 Abandoned process-bound recovery can re-attest a changed user-manager ControlGroup inode after a
 confirmed host reboot and accept a remounted user runtime directory. Same-boot or unknown-boot
@@ -33,7 +72,7 @@ requests. Receipts describe request handling, not Task outcomes. Artifact metada
 server-verified download; metadata alone does not verify bytes. The Product Runtime page reports
 recorded journal facts and exposes explicit START/STOP commands. START selects Fixed fake by default;
 Codex live is separately labeled and confirmed because it may dispatch queued Tasks and consume
-provider quota. Ordinary status reads do not start a provider. See [MASTER_PLAN section 388](docs/MASTER_PLAN.md#388-m2-u3-product-runtime-start-stop-ui-and-api-offline-2026-11-28).
+provider quota. Ordinary status reads do not start a provider. See the [current Runtime update](docs/MASTER_PLAN.md#product-runtime-startstop-update).
 
 The Product [dashboard](docs/ui-spec/IMPLEMENTATION.md) includes a paged
 Status Board. It opens by default in Product mode and is directly available
@@ -42,10 +81,18 @@ grouped by recorded state. Search and counts apply to the current page.
 Open a card for exact details or use New Ticket to queue a Task request.
 New Tickets can include an optional title shown on the Board. The list never
 returns the private Goal.
+The Product submission form can preview the current server-selected snapshot's
+instruction layers and snapshot Agent candidates. The view omits account
+profiles and credential data; it does not claim live Agent eligibility or
+selection, and existing Tasks retain their recorded snapshot.
 Board and Task links keep their Project when bookmarked or revisited.
 Task detail shows the current state and gives direct access to the overview,
 recorded execution, results and review, and Task requests. Recorded execution
 shows the Steps and Attempts already retained for the current Run.
+For a displayed UNKNOWN Attempt in a RECOVERING Task, the detail view asks for a
+reason and confirmation before submitting the exact Run ID. It reports FAILED
+with effects UNKNOWN and asks you to refresh before another decision after any
+refusal.
 Runtime shows the recorded owner status. Connections shows Codex profiles,
 including catalog state, the freshness of stored quota observations, and a
 confirmed local removal action with honest cleanup results.
@@ -173,10 +220,11 @@ The accepted M2-S1b offline gate refuses Codex Task and quota operations when th
 profile has a non-null `credential_ref`; it does not resolve secret references or establish
 authentication. ProductRunner selection also requires the current full catalog profile to match the
 Task-pinned profile and rechecks it across asynchronous restrictions and quota observation. This
-does not make the check atomic with later use. M2-S1 and live admission remain open pending the
-remaining enforcement evidence and separate authorization. See [MASTER_PLAN section 225](docs/MASTER_PLAN.md#225-m2-s1-profile-drift-refused-during-selection-offline-2026-11-09).
+does not make the check atomic with later use. M2-S1 remains open pending enforcement evidence.
+M2-S2 checks are owner-authorized within ordinary quota; paid use remains prohibited. See the
+[current live-test boundary](docs/M2_LIVE_ADMISSION.md#current-boundary) and [MASTER_PLAN section 225](docs/MASTER_PLAN.md#225-m2-s1-profile-drift-refused-during-selection-offline-2026-11-09).
 
-The Codex CLI version pin was removed by owner decision ([MASTER_PLAN section 368](docs/MASTER_PLAN.md#368-m2-remove-the-codex-cli-version-pin-2026-11-25)): the observed CLI version is recorded, never compared. The earlier candidate investigation is in [MASTER_PLAN section 230](docs/MASTER_PLAN.md#230-pinned-codex-cli-candidate-found-2026-11-09). No App Server handshake or live check was run; new bounded authorization is still required.
+The Codex CLI version pin was removed by owner decision ([MASTER_PLAN section 368](docs/MASTER_PLAN.md#368-m2-remove-the-codex-cli-version-pin-2026-11-25)): the observed CLI version is recorded, never compared. The earlier candidate investigation is in [MASTER_PLAN section 230](docs/MASTER_PLAN.md#230-pinned-codex-cli-candidate-found-2026-11-09). No App Server handshake or live check was run for that candidate investigation; later bounded profile-verification checks and current M2 live-test authorization are recorded in the [live-admission document](docs/M2_LIVE_ADMISSION.md#current-boundary).
 
 M2-P2b-2w through 2aa now provide a private process-bound ProductRuntime composition path across
 START registration, fixed child bootstrap, exact binding checks, generation launch, active cleanup,
@@ -215,10 +263,12 @@ validation, explicit ctypes signatures and errno handling. The focused manager-c
 42 tests. The installed-wheel fake-owner smoke was attempted, but child START bootstrap entered
 `RECOVERY_REQUIRED` after `PermissionError` opening the system manager's cgroup namespace, before
 any provider invocation. Read-only checks also found cgroup and mount namespace descriptors
-inaccessible in this execution environment. Its host gate now checks those prerequisites and skips
-the smoke here. No successful installed Product owner Task, STOP or restart result is claimed. The
-full P3 recovery, crash/refusal and cancellation acceptance remains open. See [MASTER_PLAN section
-240](docs/MASTER_PLAN.md#240-m2-p3-libc-pidfd-fallback-and-manager-context-host-gate-2026-11-09).
+inaccessible in this execution environment. Its host gate checks those prerequisites; at the time, it
+skipped the smoke here. Section 409 records a later successful installed-wheel fake-owner
+active-cancellation case through real user-systemd scopes. That case does not establish the full P3
+Task, STOP, restart or recovery matrix. The full P3 recovery, crash/refusal and cancellation acceptance
+remains open. See [MASTER_PLAN section 409](docs/MASTER_PLAN.md#409-host-gated-installed-wheel-fake-owner-cancels-active-turn-through-real-systemd-scopes-2026-11-28)
+and [section 240](docs/MASTER_PLAN.md#240-m2-p3-libc-pidfd-fallback-and-manager-context-host-gate-2026-11-09).
 The SQLite Product control reducer and shared ClaimStart/RecoverAbandoned validators now retain and
 require the systemd-test basis capsule digest; an offline registration/claim/ready/reopen regression
 passes. Full P3 recovery, crash/refusal and cancellation acceptance remain open. See [MASTER_PLAN section
@@ -550,15 +600,21 @@ action, paid operation or external write ran; the fixture simulates the provider
 [M2-P2b-2v](docs/M2_DELIVERY_PLAN.md#m2-p2b-2v-exercise-the-generation-derived-codex-task-adapter-offline)
 and [MASTER_PLAN section 208](docs/MASTER_PLAN.md#208-m2-p2b-2v-generation-derived-codex-task-adapter-accepted-offline-2026-11-08).
 Focused M2-R1 offline evidence covers missing/unreadable wait-index retry, owner-driven profile
-switch after quota exhaustion, and one installed-wheel due-quota wait. In the switch case, a distinct
+switch after quota exhaustion, and installed-wheel due-quota waits. In the switch case, a distinct
 account/profile continues from the retained Task workspace checkpoint and completes before STOP. In
-the wait case, the owner records `WAITING_FOR_QUOTA` without an Attempt or invocation, then a due
-visit performs a fresh available-quota read before dispatch. The exact wrapper modes are private
-test-only. These are partial R1 cases; the full crash/restart, stale/error observation,
-duplicate-bucket, no-eligible-profile, revocation/pin-change and recovery matrix remains open, as
-does M2. The earlier focused runner and Runtime suites passed 360 tests. On 2026-11-10 the offline
-composition module passed 12 tests; the installed-wheel profile-switch and due-wait owner regressions
-passed 1 test each. See [MASTER_PLAN section 266](docs/MASTER_PLAN.md#266-m2-r1-installed-wheel-fake-owner-quota-profile-switch-offline-2026-11-10)
+the wait cases, a lost wait index triggers a fresh available-quota observation before dispatch; a
+quota-read error records a future retry without an Attempt; a due visit refreshes the wait without a
+new Attempt or process-use record after the only profile is disabled, its Role is revoked, or its
+revision drifts from the Task snapshot. A cancellation queued as the wait becomes due closes the
+Task and Run without new Step, Attempt, invocation or process-use records; the owner removes the wait
+and drains STOP. The exact wrapper modes are private test-only. These are partial R1 cases; the full
+crash/restart, other quota-observation error variants, broader duplicate-bucket, eligibility,
+revocation/pin-change and recovery cases remain open, as does M2. The quota contract sets no age
+threshold for returned observations; this reset-hint case proves a fresh read, not rejection of an
+old observed_at timestamp. See [MASTER_PLAN section 408](docs/MASTER_PLAN.md#408-installed-wheel-owner-cancels-a-due-quota-wait-task-2026-11-28). The earlier focused runner and
+Runtime suites passed 360 tests. On 2026-11-10 the offline composition module passed 12 tests; the
+installed-wheel profile-switch and due-wait owner regressions passed 1 test each. See
+[MASTER_PLAN section 266](docs/MASTER_PLAN.md#266-m2-r1-installed-wheel-fake-owner-quota-profile-switch-offline-2026-11-10)
 and [section 267](docs/MASTER_PLAN.md#267-m2-r1-due-quota-wait-rechecked-by-installed-fake-owner-offline-2026-11-10),
 [M2-R1](docs/M2_DELIVERY_PLAN.md#m2-r1-integrate-automatic-continuation-wait-and-profile-switch),
 and the [quota-wait protocol](docs/QUOTA_WAIT_RECONCILIATION_PROTOCOL.md).
@@ -904,7 +960,7 @@ FIXTURE_DISPATCH keep their existing payload bytes and reject Product provenance
 
 M2-02 remains open for verified account billing, paid-credit opt-in/enforcement, and full action mediation. The offline Codex subscription-only turn guard is independently accepted: a same-client preflight and unsafe in-turn notifications fail closed, while the guard stop remains latched through interrupt and cleanup. UNKNOWN and METERED profiles, and profiles reporting credits, remain ineligible; this guard does not implement paid-credit opt-in. No live billing enforcement or paid-credit behavior is verified. The approved [M2-02a admission gate](docs/DEVELOPER_EXECUTION_GATE.md) continues to refuse Developer execution without the exact mediated binding. The [TaskStore v2 migration and pagination slice](docs/TASK_STORE_PAGINATION_PROTOCOL.md) is independently accepted; it provides explicit byte-preserving v1 migration and bounded Project pages. The [quota-wait reconciliation contract](docs/QUOTA_WAIT_RECONCILIATION_PROTOCOL.md) is independently accepted, and ProductRunner now has bounded one-page discovery, Project-qualified wait records and locked due-visit revalidation. Existing process-bound owners use the typed Task/Attempt recovery binding; fixed-child Codex launch wiring and end-to-end restart acceptance remain open. Integrated resume/switch evidence, the Reviewer/Tester workflow, account profile UI, release workflows and M2 user review remain open. Reviewer/Tester definition v1 is user-approved and implemented as a passive source, but remains inactive and unregistered. M3 is sequenced after M2 exit. See [M2-02 guard acceptance](docs/MASTER_PLAN.md#127-m2-offline-codex-subscription-turn-guard-implemented-and-accepted-2026-11-07), and [MASTER_PLAN sections 161 and 237](docs/MASTER_PLAN.md#237-m2-reviewertester-definition-v1-implemented-offline-2026-11-09).
 
-Two accounts are provisioned in Harness-owned homes. Bounded Codex Home verification used all 10 previously authorized short threads; that allowance is exhausted. The [live verification report](docs/research/CODEX_LIVE_VERIFICATION.md) records observed behavior and remaining gaps. No new live model turns or paid use are authorized by the offline control acceptance.
+Two accounts are provisioned in Harness-owned homes. Bounded Codex Home verification used all 10 previously authorized short threads; that allowance is exhausted. The [live verification report](docs/research/CODEX_LIVE_VERIFICATION.md) records observed behavior and remaining gaps. That offline control acceptance grants no live turns; the separate 2026-11-30 owner decision authorizes live checks needed for M2 within ordinary quota and current Product limits. Paid use remains prohibited; see the [current live-test boundary](docs/M2_LIVE_ADMISSION.md#current-boundary).
 
 **M1 is accepted** (2026-11-03): the offline fake-provider end-to-end milestone passed an independent milestone audit and the user's live UI review; see [M1 acceptance](docs/M1_ACCEPTANCE.md). It is fixture-only; product Runtime, product Roles and live providers remain outside it. The accepted M1 integration: the independently reviewed core (restart parking of unresolved originals, durable cancellation and fixed fake scenarios; see [fixture history restart](docs/FIXTURE_HISTORY_RESTART.md), [fixture cancellation](docs/FIXTURE_CANCELLATION.md) and [fixture scenarios](docs/FIXTURE_SCENARIOS.md)) merged with the protected loopback [fixture application API](docs/FIXTURE_APPLICATION_API.md) and the Project/Task/Runtime [UI integration](docs/UI_INTEGRATION.md). It is fixture-only and offline: a fake provider, no product Runtime, no product Role and no live provider. The API and UI deltas passed independent review. The frozen full suite on `132b421` passed 2084 tests, and an installed-package UI acceptance in a real browser passed all 11 M1 criteria on the `132b421` wheel. An original parked at a restart reads as UNRESOLVED in the API and a cancellation request for it reports UNRESOLVED without changing any execution fact; that is covered by real child-owner crash and restart tests. Product Runtime acceptance remains open. The older paragraphs below describe the earlier accepted slices; where they say retained history blocks another START, or that e4c4, transport, cancellation or the integrated UI are open, the accepted M1 integration supersedes them.
 
@@ -1244,7 +1300,7 @@ States: ABSENT (no auth file), PRESENT_UNVERIFIED (file observed, not verified),
 - Fixture owner: with `--fixture-root`, `POST /api/v1/runtime/start` and `/stop` launch the test-only fixture owner with the fake provider. Scenarios are SUCCESS, HOLD, UNSAFE_ACTION and PROVIDER_AUTH_ERROR. Output is fixture data, not product evidence.
 - Pinned live composition: `product-runtime-start --live-codex` is an explicit operator selection of `ProductLiveCodexComposition` (`src/agent_harness/runtime/product_live_composition.py`). It accepts only the owner-configured Codex binary from the retained provider settings, resolved once to its real path. Live START remains separately gated by live-admission and authorization requirements.
 - Product START/STOP are available in the Runtime UI and Product API. START requires an explicit execution basis: Fixed fake is the default; Codex live is separately labeled and confirmed. The API preserves exact RuntimeCommand IDs and command bodies for safe retries. This offline controller integration does not prove live provider behavior, recovery acceptance, or M2 acceptance.
-- `product-attempt-reconcile` takes `{"project_id":"...","task_id":"...","attempt_id":"...","reason":"..."}`. The current Run's recorded execution shows the Attempt ID for each displayed Attempt. It is an explicit user decision for one UNKNOWN Attempt. It requires a cleanly STOPPED Product owner and an absent or different-identity owner process. FIXED_FAKE_V1 uses its no-provider-process boundary; CODEX_PROCESS_BOUND_V1 requires fresh exact process-use evidence that the selected invocation scope is PROVEN_EMPTY. An active or unknown process scope is refused without stopping it. The Attempt's process use may belong to any earlier owner generation; the command finds it by invocation key. When that generation ran in an earlier host boot (its owner record has a different boot ID than the current one), no process scope can exist and the Attempt is accepted without re-observing the manager cgroup; an unknown boot ID keeps the fresh-observation requirement. The command never calls `run()` or starts/resumes a Task; the Task remains RECOVERING until a separate supported Product owner START.
+- `product-attempt-reconcile` takes `{"project_id":"...","task_id":"...","run_id":"...","attempt_id":"...","reason":"..."}`. Product Task details and the API offer the same explicit decision for a displayed UNKNOWN Attempt. The Run ID is checked again under the owner lock before any mutation, so a stale detail view cannot target a later Run with a colliding Attempt ID. The operation requires a cleanly STOPPED Product owner and an absent or different-identity owner process. FIXED_FAKE_V1 uses its no-provider-process boundary; CODEX_PROCESS_BOUND_V1 requires fresh exact process-use evidence that the selected invocation scope is PROVEN_EMPTY. An active or unknown process scope is refused without stopping it. The Attempt's process use may belong to any earlier owner generation; the command finds it by invocation key. When that generation ran in an earlier host boot (its owner record has a different boot ID than the current one), no process scope can exist and the Attempt is accepted without re-observing the manager cgroup; an unknown boot ID keeps the fresh-observation requirement. Reconciliation records FAILED with effects UNKNOWN, keeps the Task RECOVERING, and never calls `run()` or starts/resumes a Task.
 - Recovery: no operator or API command clears `recovery_only` or reconciles an earlier Runtime generation. If `recovery_only` is `true`, do not treat the Runtime as clean.
 
 ### Tasks through the UI and API (Product)
@@ -1254,6 +1310,7 @@ Product routes under `/api/v1/product`:
 - `POST /projects/{project_id}/tasks` queues a submission and returns 202 with a receipt. The receipt is not a Task outcome.
 - `GET /projects/{project_id}/tasks` and `GET /projects/{project_id}/tasks/{task_id}` read current Task records.
 - `POST .../tasks/{task_id}/cancel` and `POST .../tasks/{task_id}/resume` record a durable request (202). Neither changes Task state nor dispatches. Resume waits for the next START.
+- `POST .../tasks/{task_id}/attempts/{attempt_id}/reconcile` records an explicit decision for an UNKNOWN Attempt in the exact current Run. The request requires `run_id` and a non-empty `reason`; the owner must be cleanly STOPPED and process-bound use must have fresh empty-scope proof. It leaves the Task RECOVERING with effects UNKNOWN and does not dispatch.
 - `GET .../tasks/{task_id}/review-report?run_id=&artifact_id=&sha256=` and `GET .../tasks/{task_id}/artifacts/{artifact_id}` return verified content only.
 - `POST .../tasks/{task_id}/review` records APPROVED or REJECTED for one exact result (artifact ID and SHA-256) and returns after closure is verified. It never dispatches. A rejected review closes the Task as FAILED.
 
@@ -1272,7 +1329,7 @@ The Tasks page in `/ui/?mode=product` offers the same actions, including the rev
 ### Unknown effects and RECOVERING
 
 - If a provider effect's outcome is unknown (an invocation was dispatched without a receipt), the Attempt is parked UNKNOWN and the Task is RECOVERING. The runner never replays a dispatched invocation.
-- RECOVERING means the Task must not be retried by the owner; it waits for an explicit decision. The supported operator path is `product-attempt-reconcile` with one exact project, Task, Attempt and user reason. The Product owner must be cleanly STOPPED. For a process-bound owner, the command checks fresh exact process-use evidence and refuses an active or unknown scope without stopping it. Reconciliation records the explicit decision but leaves the Task RECOVERING; it does not call `run()` or dispatch. A later, separate Product owner START may process eligible work under the existing runner rules. There is no UI or API reconciliation route.
+- RECOVERING means the Task must not be retried by the owner; it waits for an explicit decision. Product Task details and the `product-attempt-reconcile` operator path accept one exact project, Task, Run, Attempt and user reason. The Product owner must be cleanly STOPPED. For a process-bound owner, reconciliation checks fresh exact process-use evidence and refuses an active or unknown scope without stopping it. The recorded outcome is FAILED with effects UNKNOWN; the Task remains RECOVERING, and the operation does not call `run()` or dispatch. A later, separate Product owner START may process eligible work under the existing runner rules. See [the exact reconciliation checks](docs/MASTER_PLAN.md#397-product-task-uiapi-exact-unknown-attempt-reconciliation-2026-11-28).
 - Details: [docs/PRODUCT_RUNNER.md](docs/PRODUCT_RUNNER.md) and [docs/PRODUCT_RUNTIME_RECOVERY_PROTOCOL.md](docs/PRODUCT_RUNTIME_RECOVERY_PROTOCOL.md).
 
 ### Current limits
