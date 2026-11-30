@@ -1371,9 +1371,17 @@ raise SystemExit(main())
 
     monkeypatch.setattr(subprocess, "Popen", timeout_owner_popen)
     try:
-        started = controller.start(
-            _runtime_command("command.installed-systemd-timeout.start", "START", 0)
+        start_command = _runtime_command(
+            "command.installed-systemd-timeout.start", "START", 0, seconds=60
         )
+        started = controller.start(start_command)
+        assert started.spawned_candidate
+        start_deadline = time.monotonic() + 45
+        while started.wait_status == "TIMED_OUT" and time.monotonic() < start_deadline:
+            assert started.command is not None
+            assert started.command.outcome in ("PENDING", "SUCCEEDED")
+            started = controller.start(start_command)
+            assert not started.spawned_candidate
         assert started.wait_status == "RESOLVED"
         assert started.command is not None and started.command.outcome == "SUCCEEDED"
         first_owner = started.inspection.head.owner if started.inspection.head is not None else None
