@@ -98,6 +98,22 @@ fallback. Exact CLI candidates, current source behavior, and evidence status are
 technical findings. Developer and Reviewer/Tester activation and prior live Task
 use are recorded elsewhere.
 
+## Current M2-S2 non-turn verification (2026-11-30)
+
+At 2026-11-30 11:02 UTC, `codex-profile verify codex-work` returned SUCCESS, state
+ELIGIBLE, reason `AUTH_VERIFIED`, CLI version `0.172.0`, and billing
+`SUBSCRIPTION_INCLUDED`. The stored CHECK_LOGIN observation was FRESH when read,
+with availability AVAILABLE, primary-window usage 4% of 300 minutes, and
+secondary-window usage 84% of 10080 minutes. The Product catalog still has the
+profile enabled with `allow_credit_use=false`. This was a non-turn provider check:
+no Task dispatch or model turn occurred. It establishes only this timestamped
+credential/billing/quota observation, not live isolation or M2 acceptance.
+
+At 11:07 UTC, `product-runtime-inspect` reported generation 35 RUNNING while its
+process was ABSENT, `recovery_only=false`, and the owner lock AVAILABLE. No START
+or STOP request was issued. A read-only Task inventory did not complete, so the
+Task queue and recovery effects remain unaudited; no live Task was started.
+
 ## Current live workflow evidence (M2-W2, 2026-11-28)
 
 A read-only inspection of Product Task, Run, invocation, and review metadata found

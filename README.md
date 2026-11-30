@@ -29,6 +29,12 @@ Owner decision 2026-11-30 authorizes live checks needed for M2 within ordinary s
 and current Product limits. Paid use, purchased credits, top-up, and paid fallback are prohibited.
 See the [current live-test boundary](docs/M2_LIVE_ADMISSION.md#current-boundary).
 
+A non-turn verification of the existing `codex-work` profile on 2026-11-30 returned ELIGIBLE and
+SUBSCRIPTION_INCLUDED; its fresh quota observation was AVAILABLE at 4% of the five-hour window
+and 84% of the weekly window. No Task or model turn ran. The Product owner still reports generation
+35 RUNNING with its process ABSENT, so no new START was issued while recovery and Task-queue effects
+remain unreviewed. See [MASTER_PLAN section 415](docs/MASTER_PLAN.md#415-m2-non-turn-live-profile-check-while-owner-needs-recovery-2026-11-30).
+
 Installed-wheel fake-provider checks now cover distinct-account continuation after fake quota,
 shared-bucket refusal, restriction rechecks during a due wait, fresh quota observation after a lost
 wait index, durable retry after one quota-read error or UNKNOWN response, fresh availability
