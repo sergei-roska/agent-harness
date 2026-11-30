@@ -2215,7 +2215,7 @@ independent review is optional except when requested or required by the credenti
 or durable-data protections in AGENTS.md. Record explicit acceptance before M3 begins; no automatic
 main merge/push.
 
-Evidence record updated 2026-11-28. This inventory does not accept M2, M2-A1, or the release candidate. The candidate result remains unmet because mandatory live and user-review outcomes are open. Current live-check authority is defined in [M2_LIVE_ADMISSION.md](M2_LIVE_ADMISSION.md): the 2026-11-04 ten-turn allowance is exhausted, later actions were specifically scoped, and no standing authorization exists for another S2 check.
+Evidence record updated 2026-11-28. This inventory does not accept M2, M2-A1, or the release candidate. The candidate result remains unmet because mandatory live and user-review outcomes are open. Current live-check authority is defined in [M2_LIVE_ADMISSION.md](M2_LIVE_ADMISSION.md): the 2026-11-04 ten-turn allowance is exhausted; the 2026-11-30 owner decision now authorizes live checks needed for named M2 criteria within ordinary quota and current Product limits, with paid use prohibited.
 
 Baseline: `develop` at `aca6f91`. The owner checkout has uncommitted `AGENTS.md`, `README.md`, `docs/LOCAL_OPERATOR.md`, `docs/M2_DELIVERY_PLAN.md`, and `docs/MASTER_PLAN.md` changes, so no clean M2 candidate is frozen. The commit is a planning baseline only.
 
