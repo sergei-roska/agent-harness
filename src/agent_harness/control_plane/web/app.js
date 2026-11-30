@@ -1614,13 +1614,13 @@
     const body = el('div', { className: 'runtime-summary' });
     if (project) {
       body.append(el('div', { className: 'revision-line' }, [statusBadge('PRODUCT'), el('span', { text: project.project_id + ' / revision ' + project.config_revision })]));
-      body.append(el('p', { text: 'Project details and current Task records are read-only. Task, cancellation and resume requests can be queued from Board; Runtime start and stop controls are unavailable. Eligible Tasks can be reviewed after opening the current report; rejection closes the Task as failed.' }));
+      body.append(el('p', { text: 'Project details and current Task records are read-only. Task, cancellation and resume requests can be queued from Board. Use Runtime in the sidebar for Start and Stop; controls depend on the Runtime journal and recorded owner state, and commands may be refused. Eligible Tasks can be reviewed after opening the current report; rejection closes the Task as failed.' }));
       body.append(keyed(button('Open Board', () => navigate('tasks'), 'primary', false), 'product-open-tasks'));
     } else {
       body.append(el('p', { className: 'inline-message warning', role: 'status', text: state.productProjects.length ? 'Choose a Project from the selector.' : 'No Project is available.' }));
     }
     app.append(card('Product Project', 'Existing resources', body));
-    app.append(el('p', { className: 'inline-message subtle', role: 'status', text: 'Task, cancellation and resume requests can be queued. Current Task records are read-only; Runtime start and stop controls are unavailable. Eligible Tasks can be reviewed after opening the current report; rejection closes the Task as failed.' }));
+    app.append(el('p', { className: 'inline-message subtle', role: 'status', text: 'Task, cancellation and resume requests can be queued. Current Task records are read-only. Use Runtime in the sidebar for Start and Stop; controls depend on the Runtime journal and recorded owner state, and commands may be refused. Eligible Tasks can be reviewed after opening the current report; rejection closes the Task as failed.' }));
     const reviewDecisionPanel = renderProductReviewDecisionPanel(null);
     if (reviewDecisionPanel) app.append(reviewDecisionPanel);
   }
