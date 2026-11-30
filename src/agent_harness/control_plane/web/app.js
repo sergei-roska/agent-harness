@@ -29,6 +29,8 @@
     projectId: localStorageValue('harness-ui-project'),
     productProjects: [],
     productProjectId: localStorageValue('harness-ui-product-project'),
+    productProjectContext: null,
+    productProjectContextRequest: 0,
     productTaskScopeError: null,
     productProjectsError: null,
     productTasks: null,
@@ -515,6 +517,9 @@
 
   function renderRoute() {
     const route = activeRoute();
+    if (state.mode === 'product' && route !== 'tasks') {
+      invalidateProductProjectContextPreview();
+    }
     root.dataset.mode = state.mode;
     productWorkspaceNav.hidden = state.mode !== 'product';
     const onProductRuntimePage = state.mode === 'product' && route === 'runtime';
@@ -589,6 +594,7 @@
   }
 
   function selectProductProject(projectId) {
+    if (state.productProjectId !== projectId) invalidateProductProjectContextPreview();
     selector.value = projectId;
     state.productProjectId = projectId;
     invalidateProductProjectContext();
@@ -625,6 +631,13 @@
     state.productDetail = null;
     state.productDetailError = null;
     invalidateProductReviewReport();
+  }
+
+  function invalidateProductProjectContextPreview() {
+    const context = state.productProjectContext;
+    if (!context || !context.loading) return;
+    state.productProjectContextRequest += 1;
+    state.productProjectContext = null;
   }
 
   function updateSelector() {
@@ -1788,6 +1801,32 @@
     });
     form.append(el('div', { className: 'eyebrow', text: 'Project revision r' + project.config_revision }));
     form.append(el('p', { className: 'help', text: 'Your request is queued for Runtime. It may not appear in Tasks until a Task record is created. If Runtime is stopped or stopping, delivery waits until it starts again.' }));
+    const contextKey = project.project_id + '\u0000' + project.config_revision;
+    const context = state.productProjectContext && state.productProjectContext.key === contextKey ? state.productProjectContext : null;
+    const contextPanel = el('section', { className: 'preview-pane', 'aria-label': 'Current submission context' });
+    if (context && context.loading) contextPanel.setAttribute('aria-busy', 'true');
+    contextPanel.append(el('div', { className: 'eyebrow', text: 'Current submission context' }));
+    if (context && context.loading) {
+      contextPanel.append(el('p', { className: 'help', role: 'status', text: 'Reading the current server-selected snapshot...' }));
+    } else if (context && context.error) {
+      contextPanel.append(el('p', { className: 'inline-message error', role: 'alert', text: context.error }));
+    } else if (context && context.value) {
+      const value = context.value;
+      contextPanel.append(el('p', { className: 'help', text: value.project_name + ' / revision ' + value.project_revision + ' / snapshot ' + value.snapshot_id }));
+      contextPanel.append(el('p', { className: 'inline-message warning', role: 'note', text: value.notice }));
+      contextPanel.append(el('p', { className: 'help', text: 'Bound Role: ' + value.role.name + ' (r' + value.role.revision + '). Agent entries are candidates retained in this snapshot; current live eligibility and Runtime selection are not checked here.' }));
+      value.instruction_layers.forEach(layer => {
+        contextPanel.append(el('h3', { text: layer.name }), el('pre', { className: 'draft-preview', text: layer.text || 'Empty layer.' }));
+      });
+      value.agent_candidates.forEach(agent => {
+        contextPanel.append(el('h3', { text: 'Snapshot Agent candidate: ' + agent.name + ' (r' + agent.revision + ')' }));
+        agent.instruction_layers.forEach(layer => {
+          contextPanel.append(el('h4', { text: layer.name }), el('pre', { className: 'draft-preview', text: layer.text || 'Empty layer.' }));
+        });
+      });
+    }
+    contextPanel.append(keyed(button(context && context.loading ? 'Loading context...' : 'Preview current context', () => loadProductProjectContext(project), '', false), 'product-context-preview'));
+    form.append(contextPanel);
     const title = field('Title (optional)', 'productTaskTitle', draft.title, false, 'Optional Board title, up to 120 printable characters on one line.');
     const goal = field('Task goal', 'productTaskGoal', draft.goal, true, 'Describe the work to request.', { maxlength: 5000 });
     const criteria = field('Acceptance criteria', 'productTaskCriteria', draft.criteria, true, 'Enter at least one criterion, one per line. Blank lines are ignored.', { maxlength: 8000 });
@@ -1810,6 +1849,47 @@
     keyed(submit, 'product-task-submit');
     form.append(title.wrapper, goal.wrapper, criteria.wrapper, constraints.wrapper, el('div', { className: 'actions' }, [submit]), message);
     return card('New Task request', 'Queue only', form);
+  }
+
+  async function loadProductProjectContext(project) {
+    const key = project.project_id + '\u0000' + project.config_revision;
+    if (state.productProjectContext && state.productProjectContext.key === key && state.productProjectContext.loading) return;
+    const request = ++state.productProjectContextRequest;
+    state.productProjectContext = { key, loading: true, error: null, value: null };
+    renderProductSubmissionState();
+    try {
+      const value = await api('/product/projects/' + encodeURIComponent(project.project_id) + '/context?revision=' + encodeURIComponent(String(project.config_revision)));
+      if (request !== state.productProjectContextRequest) return;
+      if (state.productProjectId !== project.project_id || activeRoute() !== 'tasks') {
+        settleStaleProductProjectContext(request, key);
+        return;
+      }
+      if (!isLoadingProductProjectContext(request, key)) return;
+      if (value.project_id !== project.project_id || value.project_revision !== project.config_revision) {
+        throw new Error('The Product API returned a different Project revision. Refresh the Project list before queueing a request.');
+      }
+      state.productProjectContext = { key, loading: false, error: null, value };
+    } catch (error) {
+      if (request !== state.productProjectContextRequest) return;
+      if (state.productProjectId !== project.project_id || activeRoute() !== 'tasks') {
+        settleStaleProductProjectContext(request, key);
+        return;
+      }
+      if (!isLoadingProductProjectContext(request, key)) return;
+      state.productProjectContext = { key, loading: false, error: describeError(error), value: null };
+    }
+    renderProductSubmissionState();
+  }
+
+  function isLoadingProductProjectContext(request, key) {
+    const context = state.productProjectContext;
+    return request === state.productProjectContextRequest && Boolean(
+      context && context.key === key && context.loading
+    );
+  }
+
+  function settleStaleProductProjectContext(request, key) {
+    if (isLoadingProductProjectContext(request, key)) state.productProjectContext = null;
   }
 
   function productSubmissionPayload(title, goal, criteria, constraints) {

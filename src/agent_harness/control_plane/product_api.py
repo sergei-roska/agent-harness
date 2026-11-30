@@ -476,6 +476,21 @@ class ProductProjectSummaryBody(BaseModel):
     config_revision: PositiveRevision
 
 
+class ProductProjectContextBody(BaseModel):
+    """Read-only current composition and selected submission snapshot metadata."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: OpaqueId
+    project_name: str
+    project_revision: PositiveRevision
+    snapshot_id: OpaqueId
+    role: dict[str, Any]
+    agent_candidates: tuple[dict[str, Any], ...]
+    instruction_layers: tuple[dict[str, str], ...]
+    notice: str
+
+
 class ProductTaskSubmissionService:
     """Validate and durably queue one Product request without creating a Task or dispatching."""
 
@@ -714,6 +729,120 @@ class ProductTaskSubmissionService:
             return tuple(sorted(result, key=lambda item: item.project_id))
         except Exception as error:
             raise _projects_unavailable() from error
+
+    def project_context(self, project_id: str, expected_revision: int) -> ProductProjectContextBody:
+        """Read the exact current composition selected for submission; never exposes profiles."""
+        try:
+            valid_project_id = _ID.validate_python(project_id, strict=True)
+            revision = _REVISION.validate_python(expected_revision, strict=True)
+        except (ValidationError, TypeError, ValueError) as error:
+            raise ProductTaskApiError(
+                422, "invalid_request", "the Product Project context selectors are invalid"
+            ) from error
+        try:
+            self._resources.validate()
+            project = self._resources.configuration.get_latest_project(valid_project_id)
+            binding = next(
+                (item for item in self._resources.bindings if item.project_id == valid_project_id),
+                None,
+            )
+            if project is None or binding is None:
+                raise ProductTaskApiError(404, "not_found", "the Product Project was not found")
+            if project.config_revision != revision:
+                raise ProductTaskApiError(
+                    409, "revision_conflict", "the expected Project revision is stale"
+                )
+            exact_project = self._resources.configuration.get_project_revision(
+                valid_project_id, revision
+            )
+            if exact_project is None or exact_project != project:
+                raise ProductTaskApiError(
+                    409, "revision_conflict", "the expected Project revision is unavailable"
+                )
+            snapshot_id = self._snapshot_selector.select_snapshot(valid_project_id, revision)
+            if snapshot_id is None:
+                raise ProductTaskApiError(
+                    409,
+                    "product_snapshot_unavailable",
+                    "no accepted Product snapshot is available for this Project revision",
+                )
+            valid_snapshot_id = _ID.validate_python(snapshot_id, strict=True)
+            snapshot = self._resources.configuration.get_snapshot(
+                valid_project_id, valid_snapshot_id
+            )
+            snapshot = self._validate_snapshot(snapshot, exact_project, binding.role_id)
+            role = next(item for item in snapshot.roles if item.role_id == binding.role_id)
+            role_override = next(
+                (
+                    item
+                    for item in exact_project.role_instruction_overrides
+                    if item.role_id == role.role_id
+                ),
+                None,
+            )
+            agents = tuple(
+                item
+                for item in snapshot.agents
+                if item.role_id == binding.role_id
+                and item.agent_id in exact_project.enabled_agent_ids
+            )
+            if not agents:
+                raise ValueError("the accepted Product snapshot has no eligible Agents")
+            agent_context = []
+            for agent in agents:
+                override = next(
+                    (
+                        item
+                        for item in exact_project.agent_instruction_overrides
+                        if item.agent_id == agent.agent_id
+                    ),
+                    None,
+                )
+                agent_context.append(
+                    {
+                        "agent_id": agent.agent_id,
+                        "name": agent.name,
+                        "revision": agent.revision,
+                        "instruction_layers": (
+                            {"name": "Agent base instructions", "text": agent.instructions or ""},
+                            {
+                                "name": "Project Agent override",
+                                "text": "" if override is None else override.instructions,
+                            },
+                        ),
+                    }
+                )
+            layers = (
+                {"name": "Global instructions", "text": snapshot.global_instructions.text},
+                {"name": "Project instructions", "text": exact_project.instructions},
+                {"name": "Role base instructions", "text": role.base_instructions},
+                {
+                    "name": "Project Role override",
+                    "text": "" if role_override is None else role_override.instructions,
+                },
+            )
+            self._resources.validate()
+            return ProductProjectContextBody(
+                project_id=valid_project_id,
+                project_name=exact_project.name,
+                project_revision=revision,
+                snapshot_id=valid_snapshot_id,
+                role={"role_id": role.role_id, "name": role.name, "revision": role.revision},
+                agent_candidates=tuple(agent_context),
+                instruction_layers=layers,
+                notice=(
+                    "This is snapshot context for the current Project revision. The runner appends "
+                    "the request goal, constraints and criteria. Snapshot Agents are candidates; "
+                    "live eligibility and Agent selection are not checked. Existing Tasks keep "
+                    "their recorded snapshot and are not repinned when context changes."
+                ),
+            )
+        except ProductTaskApiError:
+            raise
+        except Exception as error:
+            raise ProductTaskApiError(
+                503, "product_context_unavailable", "the Product Project context is unavailable"
+            ) from error
 
     def submit(self, project_id: str, body: ProductTaskSubmissionBody) -> StoredProductSubmission:
         """Queue a validated request, resolving exact retries before current Project checks."""
@@ -2030,6 +2159,22 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
         )
 
     @router.get(
+        "/projects/{project_id}/context",
+        summary="Read current Product Project submission context",
+        description=(
+            "Returns the exact server-selected snapshot and instruction layers for the requested "
+            "current Project revision. It omits account profile data and credential bytes. The "
+            "snapshot is recorded for a request when that request is queued; this read does not "
+            "select an Agent or repin existing Tasks."
+        ),
+    )
+    async def get_product_project_context(
+        project_id: str, request: Request, revision: int
+    ) -> JSONResponse:
+        context = await run_in_threadpool(_service(request).project_context, project_id, revision)
+        return JSONResponse(context.model_dump(mode="json"), headers={"Cache-Control": "no-store"})
+
+    @router.get(
         "/runtime/status",
         summary="Read recorded Product Runtime lifecycle status",
         description=(
@@ -2510,6 +2655,7 @@ __all__ = [
     "PinnedProductTaskSnapshotSelector",
     "ProductCodexCreditUseBody",
     "ProductCodexProfileCreateBody",
+    "ProductProjectContextBody",
     "ProductTaskApiCompositionError",
     "ProductTaskApiError",
     "ProductTaskCancellationBody",
