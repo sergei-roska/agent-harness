@@ -90,6 +90,7 @@ from agent_harness.providers.codex.launch import (
     acquire_profile_lock_only,
 )
 from agent_harness.providers.codex.manager_context import (
+    ExactUnitStopUncertainError,
     ManagerAnchorSnapshot,
     PinnedManagerAnchor,
     PrelaunchManagerRoot,
@@ -115,6 +116,7 @@ from agent_harness.providers.codex.recovery_capsule import (
     load_recovery_capsule,
 )
 from agent_harness.providers.codex.runner import CodexRunnerSettings
+from agent_harness.providers.codex.unit_observer import ExactUnitObservationError
 from agent_harness.runtime.local import (
     LocalOwnerLock,
     LocalOwnerLockContended,
@@ -4401,9 +4403,12 @@ async def test_begin_stop_serializes_with_handoff_and_fences_later_send(
     "final_anchor_change",
     [
         "none",
+        "race_absent",
         "cancellation",
         "profile_lock",
         "complete",
+        "ambiguous_terminal",
+        "ambiguous_changed",
         "phase_during_output_close",
         "output_timeout",
         "nonempty",
@@ -4585,6 +4590,7 @@ async def test_generation_operation_source_reads_codex_running_head_and_rejects_
             stderr_reader: asyncio.StreamReader | None = None
             if final_anchor_change in (
                 "complete",
+                "ambiguous_terminal",
                 "phase_during_output_close",
                 "output_timeout",
                 "cancel",
@@ -4664,6 +4670,7 @@ async def test_generation_operation_source_reads_codex_running_head_and_rejects_
             scope_supervisor: Any | None = None
             if final_anchor_change in (
                 "complete",
+                "ambiguous_terminal",
                 "phase_during_output_close",
                 "output_timeout",
                 "nonempty",
@@ -4787,6 +4794,10 @@ async def test_generation_operation_source_reads_codex_running_head_and_rejects_
 
             async def stop_exact(unit_name: str) -> None:
                 stop_calls.append(unit_name)
+                if final_anchor_change == "ambiguous_terminal":
+                    raise ExactUnitStopUncertainError("simulated joined timeout")
+                if final_anchor_change == "ambiguous_changed":
+                    raise ExactUnitStopUncertainError("simulated joined timeout")
                 raise RuntimeError("simulated ambiguous exact stop result")
 
             object.__setattr__(anchor, "_stop_exact_unit", stop_exact)
@@ -4823,12 +4834,45 @@ async def test_generation_operation_source_reads_codex_running_head_and_rejects_
             async def observe_exact(*_args: Any) -> object:
                 nonlocal observation_count
                 observation_count += 1
+                if final_anchor_change == "race_absent" and observation_count == 2:
+                    from agent_harness.providers.codex.process_use import UnitAbsentObservation
+
+                    return UnitAbsentObservation(
+                        status="ABSENT",
+                        unit_name=typed_intent.unit_name,
+                        load_state="not-found",
+                        observed_at=now + timedelta(microseconds=2),
+                    )
+                if (
+                    final_anchor_change in ("ambiguous_terminal", "ambiguous_changed")
+                    and observation_count == 3
+                ):
+                    return UnitPresentStoppedObservation(
+                        status="PRESENT_STOPPED",
+                        unit_id=typed_intent.unit_name,
+                        unit_name=typed_intent.unit_name,
+                        description=observed.unit_description,
+                        slice="codex.slice",
+                        invocation_id=(
+                            "abcdefabcdefabcdefabcdefabcdefab"
+                            if final_anchor_change == "ambiguous_changed"
+                            else observed.invocation_id
+                        ),
+                        load_state="loaded",
+                        active_state="inactive",
+                        sub_state="dead",
+                        job_id=0,
+                        job_path="/",
+                        control_group=observed.control_group,
+                        observed_at=now + timedelta(microseconds=3),
+                    )
                 return active_observation
 
             monkeypatch.setattr(unit_stopper, "observe_exact_unit", observe_exact)
             monkeypatch.setattr(product_owner_operation, "observe_exact_unit", observe_exact)
             if final_anchor_change in (
                 "complete",
+                "ambiguous_terminal",
                 "phase_during_output_close",
                 "output_timeout",
                 "nonempty",
@@ -4876,8 +4920,22 @@ async def test_generation_operation_source_reads_codex_running_head_and_rejects_
                         observed_at=observed_at,
                     )
 
-                monkeypatch.setattr(unit_stopper, "_request_stop_active_exact_unit", no_stop)
-                monkeypatch.setattr(product_owner_operation, "observe_exact_unit", observe_proof)
+                if final_anchor_change != "ambiguous_terminal":
+                    monkeypatch.setattr(unit_stopper, "_request_stop_active_exact_unit", no_stop)
+                if final_anchor_change == "ambiguous_terminal":
+
+                    async def observe_for_ambiguous_stop(*args: Any) -> object:
+                        if observation_count < 3:
+                            return await observe_exact(*args)
+                        return await observe_proof(*args)
+
+                    monkeypatch.setattr(
+                        product_owner_operation, "observe_exact_unit", observe_for_ambiguous_stop
+                    )
+                else:
+                    monkeypatch.setattr(
+                        product_owner_operation, "observe_exact_unit", observe_proof
+                    )
 
                 def snapshot() -> CgroupV2SubtreeSnapshot:
                     if final_anchor_change == "nonempty":
@@ -4910,7 +4968,7 @@ async def test_generation_operation_source_reads_codex_running_head_and_rejects_
                     "observe_cgroup_v2_subtree_snapshot",
                     lambda *_args: snapshot(),
                 )
-                if final_anchor_change == "complete":
+                if final_anchor_change in ("complete", "ambiguous_terminal"):
                     proof_coordinator = ProductOwnerOperationCoordinator(
                         "1",
                         pins,
@@ -4954,6 +5012,9 @@ async def test_generation_operation_source_reads_codex_running_head_and_rejects_
                     )
                     assert result.resolution == "RESOLVED"
                     assert proof_observations == 2
+                    if final_anchor_change == "ambiguous_terminal":
+                        assert stop_calls == [typed_intent.unit_name]
+                        assert observation_count == 3
                     assert scope_supervisor._lock is None
                     assert profile_lock.held
                     assert anchor._closed
@@ -5082,6 +5143,18 @@ async def test_generation_operation_source_reads_codex_running_head_and_rejects_
                     assert proof_observations == 3
                     assert scope_supervisor._lock is None
                     assert profile_lock.held and anchor._closed
+            elif final_anchor_change == "race_absent":
+                first_no_stop = await coordinator.stop_active_exact_unit()
+                assert getattr(first_no_stop, "status", None) == "NO_STOP"
+                assert stop_calls == []
+                assert not binding.stop_attempted
+            elif final_anchor_change == "ambiguous_changed":
+                with pytest.raises(ExactUnitObservationError, match="terminal unit"):
+                    await coordinator.stop_active_exact_unit()
+                assert stop_calls == [typed_intent.unit_name]
+                assert observation_count == 3
+                assert binding.stop_attempted
+                assert binding.unresolved and not binding.scope_empty_proven
             elif final_anchor_change != "none":
                 with pytest.raises(ProductOwnerOperationError, match="authority revalidation"):
                     await coordinator.stop_active_exact_unit()
@@ -5094,6 +5167,7 @@ async def test_generation_operation_source_reads_codex_running_head_and_rejects_
                 assert binding.stop_attempted
             if final_anchor_change not in (
                 "complete",
+                "ambiguous_terminal",
                 "phase_during_output_close",
                 "output_timeout",
                 "nonempty",
@@ -5101,7 +5175,7 @@ async def test_generation_operation_source_reads_codex_running_head_and_rejects_
                 "cgroup_mismatch",
                 "cancel",
             ):
-                assert observation_count == 2
+                assert observation_count == (3 if final_anchor_change == "ambiguous_changed" else 2)
                 assert binding.unresolved
                 assert binding.manager_anchor is anchor
                 assert (
@@ -5116,8 +5190,12 @@ async def test_generation_operation_source_reads_codex_running_head_and_rejects_
                     is None
                 )
                 assert binding.terminal_reply is None and binding.unresolved
-                with pytest.raises(ProductOwnerOperationError):
-                    await coordinator.stop_active_exact_unit()
+                if final_anchor_change == "race_absent":
+                    repeated = await coordinator.stop_active_exact_unit()
+                    assert getattr(repeated, "status", None) == "NO_STOP"
+                else:
+                    with pytest.raises(ProductOwnerOperationError):
+                        await coordinator.stop_active_exact_unit()
 
             stop = RuntimeCommand(
                 command_id="command.stop.unverified-source",

@@ -14,9 +14,11 @@ from test_codex_process_use import _parent_v2, _typed_intent_v2
 from test_codex_recovery_capsule import _make_v2_capsule
 from test_codex_unit_observer import _anchor, _fake_busctl, _updated_intent
 
+import agent_harness.providers.codex.manager_context as manager_context
 import agent_harness.providers.codex.unit_stopper as stopper
 from agent_harness.providers.codex.manager_context import (
     MAX_SYSTEMCTL_OUTPUT_BYTES,
+    ExactUnitStopUncertainError,
     ManagerContextUnavailableError,
     _ExactUnitStopCapability,
     _run_systemctl_stop,
@@ -24,6 +26,7 @@ from agent_harness.providers.codex.manager_context import (
 from agent_harness.providers.codex.process_use import (
     UnitAbsentObservation,
     UnitPresentActiveObservation,
+    UnitPresentStoppedObservation,
     UnitPresentStoppedPrunedObservation,
 )
 from agent_harness.providers.codex.unit_observer import ExactUnitObservationError
@@ -242,6 +245,64 @@ async def test_stopped_unit_returns_no_stop(tmp_path: Any, monkeypatch: Any) -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("changed", ["invocation", "control_group"])
+async def test_active_to_terminal_identity_change_refuses_before_stop(
+    tmp_path: Any, monkeypatch: Any, changed: str
+) -> None:
+    capsule, intent, parent, anchor = _context(tmp_path)
+    guard = _FakeStopGuard()
+    invocation_id = "1234567890abcdef1234567890abcdef"
+    control_group = intent.expected_control_group
+    active = UnitPresentActiveObservation(
+        status="PRESENT_ACTIVE",
+        unit_id=intent.unit_name,
+        unit_name=intent.unit_name,
+        description=(
+            f"agent-harness-process-use={intent.process_use_id};token={intent.launch_token};"
+            f"capsule={intent.capsule_digest}"
+        ),
+        slice="codex.slice",
+        invocation_id=invocation_id,
+        load_state="loaded",
+        active_state="active",
+        sub_state="running",
+        job_id=0,
+        job_path="/",
+        control_group=control_group,
+        observed_at=datetime.now(UTC),
+    )
+    stopped = UnitPresentStoppedObservation(
+        status="PRESENT_STOPPED",
+        unit_id=intent.unit_name,
+        unit_name=intent.unit_name,
+        description=active.description,
+        slice="codex.slice",
+        invocation_id=(
+            "abcdefabcdefabcdefabcdefabcdefab" if changed == "invocation" else invocation_id
+        ),
+        load_state="loaded",
+        active_state="inactive",
+        sub_state="dead",
+        job_id=0,
+        job_path="/",
+        control_group=(f"{control_group}/changed" if changed == "control_group" else control_group),
+        observed_at=datetime.now(UTC),
+    )
+    observations = iter((active, stopped))
+
+    async def observe(*_args: Any) -> Any:
+        return next(observations)
+
+    async def stop(_unit_name: str) -> None:
+        pytest.fail("changed terminal identity must not issue stop")
+
+    monkeypatch.setattr(stopper, "observe_exact_unit", observe)
+    object.__setattr__(anchor, "_stop_exact_unit", stop)
+    with pytest.raises(ExactUnitObservationError, match="retained OBSERVED identity"):
+        await stopper.request_stop_exact_unit(intent, parent, capsule, anchor, guard)
+
+
+@pytest.mark.asyncio
 async def test_same_capsule_other_intent_is_rejected_before_observation(
     tmp_path: Any, monkeypatch: Any
 ) -> None:
@@ -428,9 +489,43 @@ async def test_stop_timeout_and_cancellation_kill_and_reap(monkeypatch: Any) -> 
             with pytest.raises(asyncio.CancelledError):
                 await task
         else:
-            with pytest.raises(ManagerContextUnavailableError):
+            with pytest.raises(ExactUnitStopUncertainError):
                 await _run_systemctl_stop(
                     ("systemctl", "stop", "unit.scope"), {}, 0.01, pass_fds=()
                 )
         assert child.killed
         assert child.reaped
+
+
+@pytest.mark.asyncio
+async def test_caller_cancellation_during_stop_timeout_drain_wins_after_join(
+    monkeypatch: Any,
+) -> None:
+    child = _FakeChild()
+    cleanup_started = asyncio.Event()
+    allow_cleanup = asyncio.Event()
+    real_cleanup = manager_context._cleanup_systemctl_stop_child
+
+    async def execute(*_argv: str, **_kwargs: Any) -> _FakeChild:
+        child.stdout = asyncio.StreamReader()
+        child.stderr = asyncio.StreamReader()
+        return child
+
+    async def delayed_cleanup(process: Any, output_tasks: Any) -> None:
+        cleanup_started.set()
+        await allow_cleanup.wait()
+        await real_cleanup(process, output_tasks)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", execute)
+    monkeypatch.setattr(manager_context, "_cleanup_systemctl_stop_child", delayed_cleanup)
+    task = asyncio.create_task(
+        _run_systemctl_stop(("systemctl", "stop", "unit.scope"), {}, 0.01, pass_fds=())
+    )
+    await cleanup_started.wait()
+    task.cancel()
+    await asyncio.sleep(0)
+    assert not task.done()
+    allow_cleanup.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert child.killed and child.reaped

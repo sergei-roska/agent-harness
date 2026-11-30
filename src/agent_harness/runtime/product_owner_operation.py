@@ -1260,7 +1260,11 @@ class ProductOwnerOperationCoordinator:
             raise ProductOwnerOperationError("scope cleanup requires its retained supervisor")
         stop_result = await self.stop_active_exact_unit()
         self._require_owner_binding(binding)
-        if getattr(stop_result, "status", None) not in ("NO_STOP", "COMMAND_COMPLETED"):
+        if getattr(stop_result, "status", None) not in (
+            "NO_STOP",
+            "COMMAND_COMPLETED",
+            "COMMAND_UNCERTAIN",
+        ):
             raise ProductOwnerOperationError("exact-unit stop did not settle")
         if not await supervisor.wait_for_process_exit():
             raise ProductOwnerOperationError("retained subprocess did not exit after exact stop")

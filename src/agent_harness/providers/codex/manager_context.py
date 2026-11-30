@@ -74,6 +74,10 @@ class ManagerContextUnavailableError(RuntimeError):
     """A stable, pinned local user-manager observation could not be established."""
 
 
+class ExactUnitStopUncertainError(ManagerContextUnavailableError):
+    """A dispatched exact-unit stop may have run, but its child was joined."""
+
+
 type AttestationReason = Literal[
     "HARNESS_CGROUPNS_NOT_INITIAL",
     "MANAGER_QUERY_FAILED",
@@ -998,7 +1002,7 @@ async def _run_systemctl_stop(
         if process.returncode is None:
             process.kill()
         await process.wait()
-        raise _unavailable("pinned systemctl stop has no bounded output pipes")
+        raise ExactUnitStopUncertainError("pinned systemctl stop has no bounded output pipes")
     stdout_task = asyncio.create_task(_read_bounded(process.stdout, MAX_SYSTEMCTL_OUTPUT_BYTES))
     stderr_task = asyncio.create_task(_read_bounded(process.stderr, MAX_SYSTEMCTL_OUTPUT_BYTES))
     try:
@@ -1011,14 +1015,12 @@ async def _run_systemctl_stop(
         )
         await _await_systemctl_stop_cleanup(cleanup)
         if isinstance(error, TimeoutError):
-            raise _unavailable("pinned systemctl stop timed out", error)
+            raise ExactUnitStopUncertainError("pinned systemctl stop timed out") from error
         if isinstance(error, asyncio.CancelledError):
             raise
-        if isinstance(error, ManagerContextUnavailableError):
-            raise error
-        raise _unavailable("pinned systemctl stop failed", error)
+        raise ExactUnitStopUncertainError("pinned systemctl stop failed") from error
     if returncode != 0:
-        raise _unavailable("pinned systemctl stop returned an error")
+        raise ExactUnitStopUncertainError("pinned systemctl stop returned an error")
 
 
 async def _discard_systemctl_output(reader: asyncio.StreamReader) -> None:
@@ -1046,13 +1048,17 @@ async def _cleanup_systemctl_stop_child(
 
 
 async def _await_systemctl_stop_cleanup(cleanup: asyncio.Task[None]) -> None:
+    cancelled = False
     while True:
         try:
             await asyncio.shield(cleanup)
-            return
+            break
         except asyncio.CancelledError:
             if cleanup.cancelled():
                 raise
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
 
 
 def _proc_path(proc_root: Path, pid: int | Literal["self"], filename: str) -> str:
