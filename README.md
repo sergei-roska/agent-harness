@@ -21,6 +21,21 @@ plugin file deletion was found in the conventional directory. Exit 1 requests de
 including a split when a removed resource config matches the removed plugin. Exit 2 means the
 comparison could not run. The check cannot observe active configuration on a server.
 
+For DCCOURTS, run the local PHP checks against a commit or branch:
+
+```bash
+bash scripts/drupal/php_checks.sh /path/to/dccourtscode CANDIDATE_REF
+```
+
+Use the prepared DCCOURTS checkout with its Composer installation, Linux PHP CLI and bubblewrap.
+The command extracts the candidate's Git archive, checks its Composer manifests against the
+prepared checkout and mounts the local dependencies read-only. Each analyzer runs offline against
+the candidate's configuration in a fresh sandbox. The output identifies the commit, local tool
+versions and individual PHPCS, PHPStan and Psalm results. A failed analyzer makes the command
+exit nonzero after the other checks run. PHPCS warnings follow the project's CI exit policy.
+These are local results. Bitbucket can install different versions, and the Sonar quality gate
+requires its own result for the same commit.
+
 ## Current status
 
 Status updated 2026-11-30: owner-authorized live Product Tasks have run through the pinned Codex

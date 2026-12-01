@@ -6830,3 +6830,11 @@ the DCCOURTS-196 deployment split from local Git history. Next, run the project'
 and Psalm checks against the candidate and distinguish local results from the remote Sonar gate.
 Use the existing subscription, Luna/Terra for ordinary work and Sol rarely. Astra is owner-only.
 The existing manual CLI homes are workflow references. Product profiles remain separately provisioned.
+
+## 417. Local Drupal PHP checks on DCCOURTS-196 (2026-12-01)
+
+The standalone PHP check command runs the candidate archive against the prepared DCCOURTS
+Composer installation and records each analyzer's exit status in its output. On `3e21f3253`
+PHPCS and PHPStan passed and Psalm reported UndefinedInterfaceMethod in CourthouseInfoController.
+On `ae7936f49` all three passed under the project's warning policy. Sonar status and automatic
+Product Task integration are still open. See the [Drupal workflow](../README.md#first-working-project-drupal).
