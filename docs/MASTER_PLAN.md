@@ -6850,3 +6850,9 @@ result; Product Task integration remains open.
 The workspace manager can read selected deleted blobs between full commit IDs through its
 existing bounded Git boundary. This is a building block for Product rollout checks, not a
 validation result or an enabled Product workflow.
+
+## 420. Proposed Codex local configuration mask (2026-12-01)
+
+The [design proposal](CODEX_LOCAL_CONFIG_MASK_DESIGN.md) identifies a versioned
+wrapper and recovery boundary for masking local system config before provider
+startup. It is not implemented and does not establish full isolation.
