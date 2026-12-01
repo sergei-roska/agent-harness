@@ -47,6 +47,13 @@ exit nonzero after the other checks run. PHPCS warnings follow the project's CI 
 These are local results. Bitbucket can install different versions, and the Sonar quality gate
 requires its own result for the same commit.
 
+The Product API exposes an explicit `POST` to
+`/api/v1/product/projects/{project_id}/tasks/{task_id}/drupal-rest-rollout`. Supply the current
+review target's `run_id`, `artifact_id` and `sha256`, plus the exact `target_commit` for the PR
+destination. The check binds the candidate to the verified published report and returns REST
+removal findings. Results are not stored, and active site configuration, PHP checks and Sonar
+are not inspected by this endpoint.
+
 ## Current status
 
 Status updated 2026-11-30: owner-authorized live Product Tasks have run through the pinned Codex

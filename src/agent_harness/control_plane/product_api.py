@@ -13,7 +13,7 @@ import hashlib
 import heapq
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
@@ -66,6 +66,7 @@ from agent_harness.control_plane.codex_profile_operations import (
     CodexProfileOperations,
     TerminalCommandLoginPort,
 )
+from agent_harness.core.drupal_rollout import DrupalRolloutReview
 from agent_harness.core.product_runner_types import (
     RunnerBlocked,
     RunnerBusy,
@@ -364,6 +365,17 @@ class ProductTaskResumeBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     client_request_id: OpaqueId
+
+
+class ProductDrupalRolloutBody(BaseModel):
+    """Explicit review target and exact PR destination for one read-only check."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: OpaqueId
+    artifact_id: OpaqueId
+    sha256: Sha256Digest
+    target_commit: GitCommitId
 
 
 class ProductRuntimeCommandBody(BaseModel):
@@ -1727,6 +1739,52 @@ class ProductTaskSubmissionService:
         except Exception as error:
             raise _review_report_unavailable() from error
 
+    def inspect_drupal_rollout(
+        self, project_id: str, task_id: str, body: ProductDrupalRolloutBody
+    ) -> dict[str, Any]:
+        """Inspect a published candidate against an explicitly supplied target commit."""
+        try:
+            before = self.get_task(project_id, task_id, include_run_progress=False)
+            published = self.get_review_report(
+                project_id, task_id, body.run_id, body.artifact_id, body.sha256
+            )
+            binding = next(
+                (item for item in self._resources.bindings if item.project_id == project_id), None
+            )
+            if binding is None:
+                raise ValueError("the Product Project binding is unavailable")
+            candidate = published["report"]["head_commit_id"]
+            result = binding.runner.inspect_drupal_rest_removals(
+                TaskKey(project_id=project_id, task_id=task_id), body.target_commit, candidate
+            )
+            if (
+                not isinstance(result, DrupalRolloutReview)
+                or result.task_id != task_id
+                or result.target_commit != body.target_commit
+                or result.candidate_commit != candidate
+            ):
+                raise ValueError("the Drupal check returned mismatched evidence")
+            after = self.get_task(project_id, task_id, include_run_progress=False)
+            verified = self.get_review_report(
+                project_id, task_id, body.run_id, body.artifact_id, body.sha256
+            )
+            if before["task"]["revision"] != after["task"]["revision"] or published != verified:
+                raise _review_report_stale()
+            return {
+                "review_target": published["target"],
+                "result": asdict(result),
+                "requires_deployment_review": result.requires_deployment_review,
+                "active_site_checked": False,
+                "php_checks_run": False,
+                "sonar_checked": False,
+            }
+        except ProductTaskApiError:
+            raise
+        except Exception as error:
+            raise ProductTaskApiError(
+                503, "drupal_rollout_unavailable", "the Drupal rollout check is unavailable"
+            ) from error
+
     def _validate_snapshot(
         self,
         snapshot: ConfigurationSnapshot | None,
@@ -2514,6 +2572,23 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
             sha256,
         )
         return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
+    @router.post(
+        "/projects/{project_id}/tasks/{task_id}/drupal-rest-rollout",
+        summary="Inspect Drupal REST removals in the published result",
+        description=(
+            "Explicit read-only committed-file check bound to the current verified review report "
+            "and caller-supplied exact PR target commit. Does not inspect active site "
+            "configuration, execute PHP checks, query Sonar, or persist the result."
+        ),
+    )
+    async def inspect_product_drupal_rollout(
+        request: Request, project_id: str, task_id: str, body: ProductDrupalRolloutBody
+    ) -> JSONResponse:
+        result = await run_in_threadpool(
+            _service(request).inspect_drupal_rollout, project_id, task_id, body
+        )
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     @router.get(
         "/projects/{project_id}/tasks/{task_id}/artifacts/{artifact_id}",
