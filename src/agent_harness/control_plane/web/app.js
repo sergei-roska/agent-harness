@@ -54,6 +54,12 @@
     productReviewReportContext: null,
     productReviewReportResult: null,
     productReviewReportError: null,
+    drupalRolloutOpen: false,
+    drupalRolloutTarget: '',
+    drupalRolloutRequest: 0,
+    drupalRolloutInFlight: false,
+    drupalRolloutResult: null,
+    drupalRolloutError: null,
     productReviewDecisionRecord: null,
     productReviewDecisionRecordError: null,
     productReviewDecisionStorageError: null,
@@ -2900,6 +2906,7 @@
   }
 
   function invalidateProductReviewReport() {
+    invalidateDrupalRollout();
     state.productReviewReportRequest += 1;
     state.productReviewReportInFlight = null;
     state.productReviewReportContext = null;
@@ -2907,10 +2914,131 @@
     state.productReviewReportError = null;
   }
 
+  function invalidateDrupalRollout() {
+    state.drupalRolloutRequest += 1;
+    state.drupalRolloutOpen = false;
+    state.drupalRolloutTarget = '';
+    state.drupalRolloutInFlight = false;
+    state.drupalRolloutResult = null;
+    state.drupalRolloutError = null;
+  }
+
   function renderProductReviewReportState() {
     if (state.mode !== 'product' || activeRoute() !== 'task-detail') return;
     const target = document.getElementById('productDetailBody');
     if (target) renderKeepingFocus(target, () => renderProductTaskDetailBody(target));
+  }
+
+  function validateDrupalRolloutResponse(value, capture, candidate, targetCommit) {
+    if (!hasExactProductKeys(value, ['review_target', 'result', 'requires_deployment_review',
+      'active_site_checked', 'php_checks_run', 'sonar_checked']) ||
+        !sameProductReviewTarget(value.review_target, capture.target) ||
+        value.active_site_checked !== false || value.php_checks_run !== false || value.sonar_checked !== false ||
+        !hasExactProductKeys(value.result, ['task_id', 'target_commit', 'candidate_commit', 'merge_base_commit', 'deleted_plugins'])) {
+      throw new Error('Invalid Drupal check response.');
+    }
+    const result = value.result;
+    if (result.task_id !== capture.taskId || result.target_commit !== targetCommit ||
+        result.candidate_commit !== candidate || !validGitCommitId(result.merge_base_commit) ||
+        !Array.isArray(result.deleted_plugins) || result.deleted_plugins.length > 100 ||
+        typeof value.requires_deployment_review !== 'boolean' ||
+        value.requires_deployment_review !== (result.deleted_plugins.length > 0) ||
+        result.deleted_plugins.some(plugin =>
+          !hasExactProductKeys(plugin, ['path', 'plugin_id', 'deleted_resource_configs']) ||
+          typeof plugin.path !== 'string' || !plugin.path ||
+          (plugin.plugin_id !== null && typeof plugin.plugin_id !== 'string') ||
+          !Array.isArray(plugin.deleted_resource_configs) ||
+          plugin.deleted_resource_configs.some(path => typeof path !== 'string' || !path))) {
+      throw new Error('Invalid Drupal check response.');
+    }
+    return result;
+  }
+
+  function renderDrupalRollout(body, report, capture) {
+    if (!state.drupalRolloutOpen) {
+      body.append(keyed(button('Check Drupal REST rollout', () => {
+        state.drupalRolloutOpen = true;
+        renderProductReviewReportState();
+      }, '', false), 'drupal-rollout-open'));
+      return;
+    }
+    const section = el('section', { className: 'runtime-summary', 'aria-label': 'Drupal REST rollout check' });
+    section.append(el('h3', { text: 'Drupal REST rollout check' }));
+    const targetField = field('Pull request destination commit', 'drupal-rollout-target', state.drupalRolloutTarget,
+      false, 'Enter the full commit ID of the actual PR destination.', { maxlength: 64 });
+    keyed(targetField.control, 'drupal-rollout-target');
+    targetField.control.disabled = state.drupalRolloutInFlight;
+    targetField.control.addEventListener('input', event => {
+      state.drupalRolloutTarget = event.target.value;
+      state.drupalRolloutResult = null;
+      state.drupalRolloutError = null;
+      renderProductReviewReportState();
+    });
+    section.append(targetField.wrapper);
+    if (state.drupalRolloutError) {
+      section.append(el('p', { className: 'inline-message error', role: 'alert', text: state.drupalRolloutError }));
+      if (state.drupalRolloutError.includes('review target changed')) {
+        section.append(keyed(button('Refresh Task details', loadProductTaskDetail, '', false), 'drupal-rollout-refresh'));
+      }
+    }
+    if (state.drupalRolloutInFlight) {
+      section.append(el('p', { className: 'inline-message pending', role: 'status', text: 'Checking committed REST removals...' }));
+    }
+    const result = state.drupalRolloutResult;
+    if (result) {
+      section.append(el('p', { role: 'status', text: result.deleted_plugins.length ?
+        'REST plugin removals need deployment review.' : 'No REST plugin file removals were found in the compared commits.' }));
+      if (result.deleted_plugins.length) section.append(el('p', { className: 'help', text: 'Hold plugin removal until active configuration is verified on each target site.' }));
+      section.append(el('p', { className: 'help', text: 'Compared destination ' + result.target_commit + ' to published result ' + result.candidate_commit + '; merge base ' + result.merge_base_commit + '.' }));
+      result.deleted_plugins.forEach(plugin => {
+        section.append(el('p', { text: 'Removed plugin: ' + plugin.path + ' (ID: ' + (plugin.plugin_id || 'unknown') + ')' }));
+        plugin.deleted_resource_configs.forEach(path => section.append(el('p', { text: 'Deleted resource config: ' + path + '. Import its deletion while the plugin is still present.' })));
+      });
+    }
+    section.append(el('p', { className: 'help', text: 'This check does not inspect active site configuration, run PHP checks, or query Sonar. Results are not saved.' }));
+    section.append(keyed(button(state.drupalRolloutInFlight ? 'Checking...' : 'Run REST check',
+      () => runDrupalRollout(capture, report), 'primary', state.drupalRolloutInFlight), 'drupal-rollout-run'));
+    body.append(section);
+  }
+
+  async function runDrupalRollout(capture, report) {
+    if (state.drupalRolloutInFlight || state.productReviewReportResult !== report ||
+        !productReviewReportContextIsCurrent(capture, state.productReviewReportRequest)) return;
+    const targetCommit = state.drupalRolloutTarget.trim();
+    if (!validGitCommitId(targetCommit)) {
+      state.drupalRolloutError = 'Enter a full 40- or 64-character lowercase commit ID.';
+      state.drupalRolloutResult = null;
+      renderProductReviewReportState();
+      return;
+    }
+    const request = ++state.drupalRolloutRequest;
+    const reportRequest = state.productReviewReportRequest;
+    state.drupalRolloutInFlight = true;
+    state.drupalRolloutResult = null;
+    state.drupalRolloutError = null;
+    renderProductReviewReportState();
+    const isCurrent = () => state.drupalRolloutRequest === request &&
+      state.productReviewReportResult === report && productReviewReportContextIsCurrent(capture, reportRequest);
+    const path = '/product/projects/' + encodeURIComponent(capture.projectId) + '/tasks/' +
+      encodeURIComponent(capture.taskId) + '/drupal-rest-rollout';
+    try {
+      const response = await api(path, { method: 'POST', body: {
+        run_id: capture.target.run_id, artifact_id: capture.target.artifact_id,
+        sha256: capture.target.sha256, target_commit: targetCommit,
+      } });
+      if (!isCurrent()) return;
+      state.drupalRolloutResult = validateDrupalRolloutResponse(response, capture, report.report.head_commit_id, targetCommit);
+    } catch (error) {
+      if (!isCurrent()) return;
+      state.drupalRolloutError = error.status === 409 ?
+        'The review target changed. Refresh Task details and load the report again.' :
+        'The REST check is unavailable or returned an invalid response. No result was recorded.';
+    } finally {
+      if (isCurrent()) {
+        state.drupalRolloutInFlight = false;
+        renderProductReviewReportState();
+      }
+    }
   }
 
   function renderProductReviewReportPanel(detail) {
@@ -2963,6 +3091,7 @@
       facts.append(el('pre', { className: 'result-text', text: result.report.final_message }));
       body.append(facts);
       body.append(el('p', { className: 'inline-message subtle', role: 'note', text: 'The server verified these report bytes against recorded size and SHA-256. This does not establish correctness or the current workspace HEAD. Diff statistics are not a full file diff.' }));
+      renderDrupalRollout(body, result, state.productReviewReportContext);
     }
     const inFlight = matchingContext && state.productReviewReportInFlight !== null;
     const targetChanged = matchingContext && state.productReviewReportError &&
@@ -2985,6 +3114,7 @@
         state.productDetail !== detail || state.productDetailInFlight || state.productDetailError) return;
     const targetState = productReviewTargetState(detail);
     if (targetState.kind !== 'valid') return;
+    invalidateDrupalRollout();
     const capture = captureProductReviewReportContext(detail, targetState.target);
     const request = ++state.productReviewReportRequest;
     state.productReviewReportContext = capture;

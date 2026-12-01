@@ -53,6 +53,8 @@ review target's `run_id`, `artifact_id` and `sha256`, plus the exact `target_com
 destination. The check binds the candidate to the verified published report and returns REST
 removal findings. Results are not stored, and active site configuration, PHP checks and Sonar
 are not inspected by this endpoint.
+The Product review screen offers the same check after the published report is loaded. It requires
+the full PR destination commit and runs only when explicitly requested; the result is not saved.
 
 ## Current status
 

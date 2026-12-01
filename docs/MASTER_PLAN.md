@@ -6868,3 +6868,9 @@ startup. It is not implemented and does not establish full isolation.
 The Product API runs the committed REST removal check for an exact published review target
 and an explicitly supplied PR target commit. It rechecks Task and report identity before
 returning. Results are not persisted and do not include active site, PHP or Sonar checks.
+
+## 422. Product review Drupal REST check control (2026-12-01)
+
+The Product review screen offers an explicit committed REST removal check for the loaded report
+and a user-supplied destination commit. Results are transient; active site, PHP and Sonar checks
+remain separate.
