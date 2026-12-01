@@ -6844,3 +6844,9 @@ Product Task integration are still open. See the [Drupal workflow](../README.md#
 The local delivery entry point pins target and candidate commits once and runs both
 the REST rollout review and DCCOURTS PHP checks. Sonar remains a separate remote
 result; Product Task integration remains open.
+
+## 419. Drupal delivery guidance in Product review (2026-12-01)
+
+The published Product review report offers optional Drupal check instructions pinned to its
+result commit. The operator supplies the prepared checkout and actual PR destination. The Task
+does not run or record the checks; automatic validation and remote Sonar evidence remain open.

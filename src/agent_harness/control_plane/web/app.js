@@ -2963,6 +2963,13 @@
       facts.append(el('pre', { className: 'result-text', text: result.report.final_message }));
       body.append(facts);
       body.append(el('p', { className: 'inline-message subtle', role: 'note', text: 'The server verified these report bytes against recorded size and SHA-256. This does not establish correctness or the current workspace HEAD. Diff statistics are not a full file diff.' }));
+      const drupal = el('details', {}, [
+        el('summary', { text: 'Drupal delivery checks' }),
+        el('p', { text: 'For a Drupal change, set DRUPAL_REPO to the prepared project checkout and PR_TARGET_REF to the actual pull request destination. From the Harness checkout, run:' }),
+        el('pre', { className: 'result-text', text: 'bash scripts/drupal/delivery_check.sh "$DRUPAL_REPO" "$PR_TARGET_REF" ' + result.report.head_commit_id }),
+        el('p', { className: 'inline-message subtle', role: 'note', text: 'This command has not been run by the Harness. The candidate is the published result commit. Verify the pull request destination and the remote Sonar quality gate separately.' }),
+      ]);
+      body.append(drupal);
     }
     const inFlight = matchingContext && state.productReviewReportInFlight !== null;
     const targetChanged = matchingContext && state.productReviewReportError &&

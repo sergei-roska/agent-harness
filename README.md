@@ -47,6 +47,11 @@ exit nonzero after the other checks run. PHPCS warnings follow the project's CI 
 These are local results. Bitbucket can install different versions, and the Sonar quality gate
 requires its own result for the same commit.
 
+After loading a Product Task's published change report, its optional Drupal delivery section
+provides a local check command pinned to that report's result commit. The operator supplies the
+prepared checkout and actual pull request destination. The Task does not run or record these
+checks; automatic validation and remote Sonar evidence remain open.
+
 ## Current status
 
 Status updated 2026-11-30: owner-authorized live Product Tasks have run through the pinned Codex
