@@ -6838,3 +6838,9 @@ Composer installation and records each analyzer's exit status in its output. On 
 PHPCS and PHPStan passed and Psalm reported UndefinedInterfaceMethod in CourthouseInfoController.
 On `ae7936f49` all three passed under the project's warning policy. Sonar status and automatic
 Product Task integration are still open. See the [Drupal workflow](../README.md#first-working-project-drupal).
+
+## 418. Combined local Drupal delivery check (2026-12-01)
+
+The local delivery entry point pins target and candidate commits once and runs both
+the REST rollout review and DCCOURTS PHP checks. Sonar remains a separate remote
+result; Product Task integration remains open.

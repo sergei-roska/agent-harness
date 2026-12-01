@@ -10,6 +10,17 @@ and explicit deployment prerequisites. Full Product integration of these checks 
 The existing subscription is the budget. Routine model work uses Luna and Terra, Sol is reserved
 for rare cases, and only the owner initiates Astra directly.
 
+Run both available local checks against one pinned candidate:
+
+```bash
+bash scripts/drupal/delivery_check.sh /path/to/dccourtscode PR_TARGET_REF CANDIDATE_REF
+```
+
+The combined command exits 0 when both local checks pass, 1 when PHP checks fail or
+REST deployment review is needed, and 2 when a check reports an invocation or setup error. A PHP analyzer or sandbox
+failure can also produce exit 1; inspect the individual output. Sonar remains a
+separate remote result for the candidate. Each check can also be run separately.
+
 A standalone read-only check for the REST plugin removal case is available now:
 
 ```bash
