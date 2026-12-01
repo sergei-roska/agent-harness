@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from agent_harness.core.drupal_rollout import review_drupal_rest_removals
 from agent_harness.core.workspace_files import WorkspaceFilePolicy, WorkspaceFiles
 from agent_harness.core.workspaces import (
     NO_CHANGE,
@@ -143,6 +144,46 @@ def head_of(path: Path, ref: str = "HEAD") -> str:
 
 
 # ---- create / resolve -------------------------------------------------------------------
+
+
+def test_drupal_rollout_review_binds_deleted_plugin_and_config_to_commits(
+    manager: WorkspaceManager, repository: Path
+) -> None:
+    plugin = repository / "module/src/Plugin/rest/resource/Test.php"
+    unknown_plugin = repository / "module/src/Plugin/rest/resource/Unknown.php"
+    config = repository / "config/rest.resource.test.yml"
+    for path in (plugin, config):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    plugin.write_text('/** @RestResource(\n * id = "sample"\n */\n')
+    unknown_plugin.write_text("<?php // no recognised ID\n")
+    config.write_text("plugin_id: sample\n")
+    raw_git(repository, "add", ".")
+    raw_git(repository, "commit", "-qm", "add rest resource")
+    target = head_of(repository)
+    manager.create("task.drupal")
+    worktree = manager.resolve(workspace_ref("task.drupal"))
+    (worktree / plugin.relative_to(repository)).unlink()
+    (worktree / unknown_plugin.relative_to(repository)).unlink()
+    (worktree / config.relative_to(repository)).unlink()
+    manager.checkpoint("task.drupal", "remove rest resource")
+    candidate = head_of(worktree)
+
+    result = review_drupal_rest_removals(manager, "task.drupal", target, candidate)
+    assert result.task_id == "task.drupal"
+    assert (result.target_commit, result.candidate_commit, result.merge_base_commit) == (
+        target,
+        candidate,
+        target,
+    )
+    assert result.requires_deployment_review
+    assert len(result.deleted_plugins) == 2
+    assert result.deleted_plugins[0].plugin_id == "sample"
+    assert result.deleted_plugins[0].deleted_resource_configs == ("config/rest.resource.test.yml",)
+    assert result.deleted_plugins[1].plugin_id is None
+    assert result.deleted_plugins[1].deleted_resource_configs == ()
+    assert not review_drupal_rest_removals(
+        manager, "task.drupal", target, target
+    ).requires_deployment_review
 
 
 def test_deleted_commit_files_use_merge_base_and_exact_commits(

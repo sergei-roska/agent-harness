@@ -6850,3 +6850,10 @@ result; Product Task integration remains open.
 The workspace manager can read selected deleted blobs between full commit IDs through its
 existing bounded Git boundary. This is a building block for Product rollout checks, not a
 validation result or an enabled Product workflow.
+
+## 420. Committed Drupal REST removal review (2026-12-01)
+
+The Drupal rollout checker interprets deleted committed plugin and resource configuration
+files using the Task workspace boundary, returning the Task, target, candidate, merge base and
+matched deletions. It does not inspect active site configuration, run PHP checks or publish
+Product Task results. Product integration remains open.
