@@ -6844,3 +6844,9 @@ Product Task integration are still open. See the [Drupal workflow](../README.md#
 The local delivery entry point pins target and candidate commits once and runs both
 the REST rollout review and DCCOURTS PHP checks. Sonar remains a separate remote
 result; Product Task integration remains open.
+
+## 419. Committed deletion reads for Drupal checks (2026-12-01)
+
+The workspace manager can read selected deleted blobs between full commit IDs through its
+existing bounded Git boundary. This is a building block for Product rollout checks, not a
+validation result or an enabled Product workflow.

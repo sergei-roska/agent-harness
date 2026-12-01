@@ -22,7 +22,7 @@ import signal
 import stat
 import subprocess
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -481,6 +481,64 @@ class WorkspaceManager:
             raise WorkspaceInvalidInput("workspace binding validation requires a Product Project")
         with self._locked():
             return self._active(task_id)
+
+    def read_deleted_commit_files(
+        self,
+        task_id: str,
+        target_commit: str,
+        candidate_commit: str,
+        select: Callable[[str], bool],
+    ) -> tuple[str, tuple[tuple[str, bytes], ...]]:
+        """Read selected deleted files from the merge base of two exact commits.
+
+        This is a bounded committed-object read, not a working tree inspection or validation
+        verdict. The caller supplies a selection function and decides how to interpret the bytes.
+        """
+        if any(
+            not isinstance(commit, str) or _COMMIT_ID.fullmatch(commit) is None
+            for commit in (target_commit, candidate_commit)
+        ) or not callable(select):
+            raise WorkspaceInvalidInput("commit IDs and file selector are invalid")
+        with self._locked():
+            record = self._active(task_id)
+            location = self._base(record)
+            base = self._git_text(location, ["merge-base", target_commit, candidate_commit]).strip()
+            if _COMMIT_ID.fullmatch(base) is None:
+                raise GitCommandError("git did not return a merge base commit")
+            result = self._git(
+                location,
+                [
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-renames",
+                    "--diff-filter=D",
+                    "--name-only",
+                    "-z",
+                    base,
+                    candidate_commit,
+                    "--",
+                ],
+                cap=_DEFAULT_CAPTURE_BYTES,
+            )
+            if result.returncode or result.stdout_truncated:
+                raise GitCommandError("deleted file list is unavailable or too large")
+            if result.stdout and not result.stdout.endswith(b"\0"):
+                raise GitCommandError("deleted file list is malformed")
+            paths = [os.fsdecode(path) for path in result.stdout.split(b"\0") if path]
+            selected = [path for path in paths if select(path)]
+            if len(selected) > 100:
+                raise GitCommandError("too many deleted files selected")
+            files: list[tuple[str, bytes]] = []
+            total = 0
+            for path in selected:
+                blob = self._git(location, ["cat-file", "blob", f"{base}:{path}"], cap=1_048_576)
+                total += len(blob.stdout)
+                if blob.returncode or blob.stdout_truncated or total > 4_194_304:
+                    raise GitCommandError("deleted file content is unavailable or too large")
+                files.append((path, blob.stdout))
+            self._active(task_id)
+            return base, tuple(files)
 
     @property
     def has_product_identity_bindings(self) -> bool:

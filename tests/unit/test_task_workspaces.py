@@ -145,6 +145,29 @@ def head_of(path: Path, ref: str = "HEAD") -> str:
 # ---- create / resolve -------------------------------------------------------------------
 
 
+def test_deleted_commit_files_use_merge_base_and_exact_commits(
+    manager: WorkspaceManager, repository: Path
+) -> None:
+    plugin = repository / "module" / "Plugin.php"
+    plugin.parent.mkdir()
+    plugin.write_bytes(b"original\n")
+    raw_git(repository, "add", ".")
+    raw_git(repository, "commit", "-qm", "add plugin")
+    target = head_of(repository)
+    manager.create("task.test")
+    worktree = manager.resolve(workspace_ref("task.test"))
+    (worktree / "module" / "Plugin.php").unlink()
+    manager.checkpoint("task.test", "delete plugin")
+    candidate = head_of(worktree)
+    base, files = manager.read_deleted_commit_files(
+        "task.test", target, candidate, lambda path: path.endswith(".php")
+    )
+    assert base == target
+    assert files == (("module/Plugin.php", b"original\n"),)
+    with pytest.raises(WorkspaceInvalidInput):
+        manager.read_deleted_commit_files("task.test", "main", candidate, lambda path: True)
+
+
 def test_create_makes_private_worktree_on_task_branch(
     manager: WorkspaceManager, repository: Path, state_root: Path
 ) -> None:
