@@ -2,6 +2,25 @@
 
 A provider-neutral system for running engineering tasks across independently configured projects. One Harness is intended to support application development and projects that create skills, MCP servers, or plugins, with its own instructions, Roles, tools, policies, and execution state.
 
+## First working project: Drupal
+
+The immediate delivery target is a Drupal PR for the owner's existing workflow. The target
+includes PHPCS, PHPStan and Psalm results for the proposed commit, its remote Sonar quality gate
+and explicit deployment prerequisites. Full Product integration of these checks is pending.
+The existing subscription is the budget. Routine model work uses Luna and Terra, Sol is reserved
+for rare cases, and only the owner initiates Astra directly.
+
+A standalone read-only check for the REST plugin removal case is available now:
+
+```bash
+python3 scripts/drupal/rest_rollout.py /path/to/drupal PR_TARGET_REF PR_SOURCE_REF
+```
+
+It compares the merge base to the source commit using local Git objects. Exit 0 means no REST
+plugin file deletion was found in the conventional directory. Exit 1 requests deployment review,
+including a split when a removed resource config matches the removed plugin. Exit 2 means the
+comparison could not run. The check cannot observe active configuration on a server.
+
 ## Current status
 
 Status updated 2026-11-30: owner-authorized live Product Tasks have run through the pinned Codex

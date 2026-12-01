@@ -42,7 +42,7 @@
 - Verify security, recovery, and shared contracts before expanding dependent functionality. Do not defer these foundations to a final hardening phase.
 - Use the available delegation policy when delegating. In the owner's Codex profile, read `/home/sr/codex-work/lead-policy.md` and `/home/sr/codex-work/skills/delegate/SKILL.md` before dispatch.
 - Give agents self-contained English briefs with scope, ownership, dependencies, acceptance criteria, evidence, and expected output. Reuse valid evidence; two failed attempts require reassessment.
-- Before every Astra/superintelligence invocation or follow-up, verify current five-hour and weekly remaining limits. Both at least 50 percent permit medium effort; either below 50 percent permits low only. Exhausted or unverifiable limits prohibit invocation. Do not use screenshots, pasted UI values, stale cache, or elapsed time as a current check.
+- Use Luna and Terra for ordinary work within the owner's existing subscription. Reserve Sol for rare, specific problems. Only the owner initiates Astra directly. Never delegate to Astra. Prefer deterministic checks and short, relevant diagnostics. Preserve the verification needed for a correct result.
 
 ## Product Roles require individual collaboration
 

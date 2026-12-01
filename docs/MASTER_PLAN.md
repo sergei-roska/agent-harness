@@ -6822,3 +6822,11 @@ The user clarified that live tests needed to complete M2 are authorized within o
 ## 415. M2 non-turn live profile check while owner needs recovery (2026-11-30)
 
 The owner-authorized non-turn `codex-profile verify codex-work` returned SUCCESS, ELIGIBLE, `AUTH_VERIFIED`, Codex `0.172.0`, and `SUBSCRIPTION_INCLUDED` billing. At 11:02 UTC its CHECK_LOGIN quota observation was FRESH and AVAILABLE, with 4% of the five-hour 300-minute window and 84% of the weekly 10080-minute window used. The catalog profile is enabled and `allow_credit_use=false`. No Task dispatch or model turn occurred; this is a timestamped observation, not M2 acceptance. At 11:07 UTC, Product Runtime inspection showed generation 35 RUNNING with its process ABSENT, `recovery_only=false`, and lock AVAILABLE. No START or STOP was issued because its recovery and Task-queue effects remain unaudited; the read-only Task inventory did not complete. M2 remains open.
+
+## 416. Drupal first working project (2026-12-01)
+
+Prioritize reducing owner review time on a real Drupal PR. The first standalone check replays
+the DCCOURTS-196 deployment split from local Git history. Next, run the project's PHPCS, PHPStan
+and Psalm checks against the candidate and distinguish local results from the remote Sonar gate.
+Use the existing subscription, Luna/Terra for ordinary work and Sol rarely. Astra is owner-only.
+The existing manual CLI homes are workflow references. Product profiles remain separately provisioned.
