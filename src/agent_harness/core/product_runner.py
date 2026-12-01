@@ -60,6 +60,7 @@ from agent_harness.contracts.evaluation import (
     product_task_input_sha256,
 )
 from agent_harness.contracts.execution import AttemptReconciliation, ConfiningRule, TaskState
+from agent_harness.core.drupal_rollout import DrupalRolloutReview, review_drupal_rest_removals
 from agent_harness.core.product_closure import close_task_for_runner_kind, record_user_review
 from agent_harness.core.product_dispatch import DispatchHandoffPort
 from agent_harness.core.product_projection import (
@@ -3780,6 +3781,16 @@ class ProductRunner(ReviewerWorkflowMixin):
         return "\n\n".join(lines)
 
     # ---- result and review --------------------------------------------------------------
+
+    def inspect_drupal_rest_removals(
+        self, key: TaskKey, target_commit: str, candidate_commit: str
+    ) -> DrupalRolloutReview:
+        """Run the explicit committed Drupal rollout check for this runner's Project."""
+        if not isinstance(key, TaskKey) or key.project_id != self._project_id:
+            raise RunnerRefused("the Task does not belong to this runner's Project")
+        return review_drupal_rest_removals(
+            self._workspaces, key.task_id, target_commit, candidate_commit
+        )
 
     async def _publish_result(
         self, key: TaskKey, head: StoredTaskRecord, bundle: ExecutionBundle

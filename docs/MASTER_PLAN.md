@@ -6857,3 +6857,9 @@ The Drupal rollout checker interprets deleted committed plugin and resource conf
 files using the Task workspace boundary, returning the Task, target, candidate, merge base and
 matched deletions. It does not inspect active site configuration, run PHP checks or publish
 Product Task results. Product integration remains open.
+
+## 421. Explicit Product Drupal REST rollout check (2026-12-01)
+
+The Product API runs the committed REST removal check for an exact published review target
+and an explicitly supplied PR target commit. It rechecks Task and report identity before
+returning. Results are not persisted and do not include active site, PHP or Sonar checks.

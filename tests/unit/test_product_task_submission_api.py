@@ -3,9 +3,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
+import subprocess
 from collections.abc import MutableMapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal, cast
 
@@ -44,7 +47,13 @@ from agent_harness.contracts.runtime import (
 from agent_harness.control_plane import product_api
 from agent_harness.control_plane.app import create_app
 from agent_harness.control_plane.product_api import ProductTaskSubmissionService
+from agent_harness.core.product_runner import ProductRunner
 from agent_harness.core.product_snapshot import PRODUCT_WORKSPACE_REF
+from agent_harness.core.workspaces import (
+    ProjectRepositorySettings,
+    WorkspaceManager,
+    WorkspaceSettings,
+)
 from agent_harness.state.artifacts import artifact_locator
 from agent_harness.state.execution import StoredExecutionBundle
 from agent_harness.state.interfaces import StorageUnavailable
@@ -2711,6 +2720,108 @@ def test_product_review_report_returns_exact_canonical_current_target() -> None:
     assert len(resources.artifacts.read_calls) == 1
     assert resources.review_runner.calls == []
     assert resources.submissions.register_calls == 0
+
+
+def test_explicit_drupal_rollout_checks_the_verified_product_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def git(*args: str) -> str:
+        result = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=t@example.com",
+                *args,
+            ],
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return result.stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    plugin = repo / "module/src/Plugin/rest/resource/Test.php"
+    plugin.parent.mkdir(parents=True)
+    plugin.write_text('/** @RestResource(id = "sample") */')
+    git("add", ".")
+    git("commit", "-qm", "plugin")
+    target = git("rev-parse", "HEAD")
+    state_root = tmp_path / "state"
+    state_root.mkdir()
+    workspaces = WorkspaceManager(
+        state_root,
+        ProjectRepositorySettings(PROJECT_ID, repo, "main"),
+        WorkspaceSettings(path=os.environ["PATH"]),
+        project_namespace=PROJECT_ID,
+    )
+    task_id = "task.product-api.report"
+    workspaces.create(task_id)
+    workspace = workspaces.resolve("task-workspace:" + task_id)
+    (workspace / plugin.relative_to(repo)).unlink()
+    candidate = workspaces.checkpoint(task_id, "remove plugin")
+    runner = ProductRunner.__new__(ProductRunner)
+    runner._project_id = PROJECT_ID
+    runner._workspaces = workspaces
+    service, resources, _ = make_service()
+    resources.bindings = (FakeBinding(PROJECT_ID, ROLE_ID, runner),)
+    content = encode_change_report(
+        ProductChangeReport(
+            project_id=PROJECT_ID,
+            task_id=task_id,
+            branch_name="feature/report",
+            base_commit_id=target,
+            head_commit_id=candidate,
+            diff_stat="1 file changed",
+            final_message="done",
+        )
+    )
+    stored, record, _ = _review_report_case(resources, content=content)
+    path = f"/api/v1/product/projects/{PROJECT_ID}/tasks/{task_id}/drupal-rest-rollout"
+    body = {
+        "run_id": record.scope.run_id,
+        "artifact_id": record.artifact_id,
+        "sha256": record.content_sha256,
+        "target_commit": target,
+    }
+    response = request(make_app(service), "POST", path, body)
+    assert response.status_code == 200
+    result = response.json()
+    assert result["result"]["candidate_commit"] == candidate
+    assert result["result"]["target_commit"] == target
+    assert result["result"]["task_id"] == stored.task.task_id
+    assert result["requires_deployment_review"] is True
+    assert result["result"]["deleted_plugins"][0]["plugin_id"] == "sample"
+    assert not result["active_site_checked"] and not result["php_checks_run"]
+    assert not result["sonar_checked"]
+    bad = dict(body, sha256="0" * 64)
+    assert request(make_app(service), "POST", path, bad).status_code == 409
+    assert (
+        request(make_app(service), "POST", path, dict(body, target_commit="main")).status_code
+        == 422
+    )
+
+    original = runner.inspect_drupal_rest_removals
+
+    def changed_during_check(*args: Any) -> Any:
+        result = original(*args)
+        key = (PROJECT_ID, task_id)
+        current = resources.tasks.records[key]
+        resources.tasks.records[key] = current.model_copy(
+            update={"storage_revision": current.storage_revision + 1}
+        )
+        return result
+
+    monkeypatch.setattr(runner, "inspect_drupal_rest_removals", changed_during_check)
+    assert request(make_app(service), "POST", path, body).status_code == 409
 
 
 def test_product_review_report_to_closure_api_sequence_and_exact_retry() -> None:
