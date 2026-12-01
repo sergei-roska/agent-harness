@@ -6863,6 +6863,7 @@ Product Task results. Product integration remains open.
 The [design proposal](CODEX_LOCAL_CONFIG_MASK_DESIGN.md) identifies a versioned
 wrapper and recovery boundary for masking local system config before provider
 startup. It is not implemented and does not establish full isolation.
+
 ## 422. Explicit Product Drupal REST rollout check (2026-12-01)
 
 The Product API runs the committed REST removal check for an exact published review target
@@ -6874,3 +6875,8 @@ returning. Results are not persisted and do not include active site, PHP or Sona
 [Source research](research/CODEX_CLOUD_CONFIG_BOUNDARY.md) records the startup,
 cache, shared-network and pre-start plan limits for pinned Codex 0.172.0. It
 establishes no live isolation or M2 acceptance.
+## 424. Product review Drupal REST check control (2026-12-01)
+
+The Product review screen offers an explicit committed REST removal check for the loaded report
+and a user-supplied destination commit. Results are transient; active site, PHP and Sonar checks
+remain separate.
