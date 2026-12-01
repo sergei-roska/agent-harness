@@ -6868,3 +6868,9 @@ startup. It is not implemented and does not establish full isolation.
 The Product API runs the committed REST removal check for an exact published review target
 and an explicitly supplied PR target commit. It rechecks Task and report identity before
 returning. Results are not persisted and do not include active site, PHP or Sonar checks.
+
+## 423. Codex cloud configuration source research (2026-12-01)
+
+[Source research](research/CODEX_CLOUD_CONFIG_BOUNDARY.md) records the startup,
+cache, shared-network and pre-start plan limits for pinned Codex 0.172.0. It
+establishes no live isolation or M2 acceptance.
