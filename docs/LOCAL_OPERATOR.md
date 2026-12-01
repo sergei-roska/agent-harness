@@ -385,11 +385,13 @@ uv run --locked python -I -m agent_harness.control_plane.operator --state-root /
 The JSON object has exactly these required fields:
 
 ```json
-{"project_id":"project.example","task_id":"task.example","attempt_id":"attempt.example","reason":"The operator reviewed the unknown effect and chose to record this outcome."}
+{"project_id":"project.example","task_id":"task.example","run_id":"run.example","attempt_id":"attempt.example","reason":"The operator reviewed the unknown effect and chose to record this outcome."}
 ```
 
 The command records an explicit USER reconciliation decision for that exact
-Attempt. It requires the owner process to be absent or a different identity.
+Run and Attempt. The Run ID is rechecked under the owner lock before mutation,
+so an old request cannot target a later Run that reuses the Attempt ID. It
+requires the owner process to be absent or a different identity.
 FIXED_FAKE_V1 uses its no-provider-process boundary. CODEX_PROCESS_BOUND_V1
 requires fresh evidence that the exact invocation's process-use scope is
 PROVEN_EMPTY; if the scope is active or unknown, the command refuses without
@@ -397,6 +399,12 @@ stopping a process. Unsupported execution bases, a recovery-only owner, or a
 Task that is not RECOVERING are refused. The operation does not call `run()`,
 start the Runtime, or dispatch/resume the Task. The Task remains RECOVERING;
 any subsequent Product START is a separate operator decision.
+
+The Product Task API exposes the same decision at
+`POST /api/v1/product/projects/{project_id}/tasks/{task_id}/attempts/{attempt_id}/reconcile`.
+Its body requires the displayed `run_id` and a non-empty `reason`. Product Task
+details ask for that reason and explicit confirmation. A refusal leaves the
+decision unresolved; refresh Task details before deciding again.
 
 Responses are one compact ASCII JSON envelope on stdout. Exit codes preserve
 input errors (2), missing reads (3), configuration conflicts (4), local/storage

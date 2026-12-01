@@ -100,6 +100,28 @@ Think the problem through. Saving tokens is not a reason to stop early, skip the
 - A placeholder, a dodge, or a half-answer that skips the hard part is not done.
 - Say the result plainly. The relaxed rules below already limit tests and ceremony. This section does not put them back.
 
+## Autonomous Problem Solving and Definition of Done
+
+- Treat the user's request as an objective, not necessarily
+  as an exhaustive specification of the required work.
+- For complex or open-ended tasks, independently establish
+  a task-specific Definition of Done and verification criteria.
+- Refine these criteria as new information emerges.
+- Proactively investigate relevant dependencies, alternatives,
+  edge cases, and architectural implications.
+- Do not mistake the first viable solution for the best solution.
+- Prioritize correctness, completeness, and depth over token
+  efficiency, execution time, and convenience.
+- Never reduce necessary investigation, implementation,
+  or verification solely to conserve resources.
+- Before declaring completion, critically evaluate the result
+  against the objective and the established Definition of Done.
+- Continue working while unresolved material gaps remain
+  and meaningful progress is possible.
+- Do not expand scope unnecessarily or pursue diminishing returns.
+- Explicitly disclose unresolved issues, unverified assumptions,
+  limitations, and incomplete work.
+
 ## UI quality
 
 - Neumorphic design, both light/dark themes, and convenient navigation are required in the basic release. Do not substitute an unstyled temporary admin interface.
