@@ -6857,3 +6857,8 @@ The Drupal rollout checker interprets deleted committed plugin and resource conf
 files using the Task workspace boundary, returning the Task, target, candidate, merge base and
 matched deletions. It does not inspect active site configuration, run PHP checks or publish
 Product Task results. Product integration remains open.
+## 421. Proposed Codex local configuration mask (2026-12-01)
+
+The [design proposal](CODEX_LOCAL_CONFIG_MASK_DESIGN.md) identifies a versioned
+wrapper and recovery boundary for masking local system config before provider
+startup. It is not implemented and does not establish full isolation.
